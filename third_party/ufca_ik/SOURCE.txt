@@ -1,0 +1,13 @@
+ufca_ik.cpp in this folder is an unmodified copy of
+
+    ufca_ik/cpp/ufca_ik.cpp
+
+of the repository https://github.com/wanweiwei07/ufca_ik (MIT license, see LICENSE in this folder), the solver of
+the paper "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators".
+
+Copied on 2026-12-12 from the release tree (package version 0.1.0).
+SHA-256 of the file: 7114a38179e9e2615c1d3d9c315e8ea25ffed47528df6a60d7f59153fa713e58
+
+To update the solver, replace the file by the new version. Do not edit it here. The plugin uses only the functions
+ufcaik_robot_size, ufcaik_init and ufcaik_solve, which are declared in
+include/ufca_ik_kinematics_plugin/ufca_ik_core.h.

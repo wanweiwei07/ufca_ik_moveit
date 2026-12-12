@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ufca_ik_kinematics_plugin</name>
+  <version>0.1.0</version>
+  <description>
+    MoveIt 2 kinematics plugin that returns all inverse kinematics solutions of any 6R manipulator, and of a
+    seven-axis arm with one joint held. It wraps the solver of the paper "Unified, fast, and complete algebraic
+    inverse kinematics for 6R manipulators". The chain is read from the robot model at start-up; nothing is
+    generated per robot.
+  </description>
+
+  <!-- The address is the no-reply address of the GitHub account. Please use the issues of the repository. -->
+  <maintainer email="wanweiwei07@users.noreply.github.com">Weiwei Wan</maintainer>
+
+  <license>MIT</license>
+
+  <url type="website">https://wanweiwei07.github.io/ufca_ik/</url>
+  <url type="repository">https://github.com/wanweiwei07/ufca_ik_moveit</url>
+  <url type="bugtracker">https://github.com/wanweiwei07/ufca_ik_moveit/issues</url>
+
+  <author>Weiwei Wan</author>
+  <author>Kensuke Harada</author>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>eigen</depend>
+  <depend>generate_parameter_library</depend>
+  <depend>geometry_msgs</depend>
+  <depend>moveit_core</depend>
+  <depend>moveit_msgs</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>moveit_kinematics</test_depend>
+  <test_depend>moveit_ros_planning</test_depend>
+  <test_depend>srdfdom</test_depend>
+  <test_depend>urdf</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+    <moveit_core plugin="${prefix}/ufca_ik_kinematics_plugin_description.xml"/>
+  </export>
+</package>

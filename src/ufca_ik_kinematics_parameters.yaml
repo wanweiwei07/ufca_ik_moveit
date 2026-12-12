@@ -1,0 +1,19 @@
+ufca_ik_kinematics:
+
+  redundant_joint: {
+    type: string,
+    default_value: "",
+    description: "Seven-axis groups only. Name of the joint that is held at a fixed angle while the other six joints are solved. Empty (default): the third joint of the chain, counted from the base. Ignored for six-axis groups.",
+  }
+
+  return_all_turns: {
+    type: bool,
+    default_value: true,
+    description: "Multi-solution getPositionIK only. For a joint whose limits span more than one full turn: true (default) returns every equivalent angle q + 2 pi k inside the limits as a separate solution; false returns only the equivalent closest to the seed.",
+  }
+
+  seed_continuation: {
+    type: bool,
+    default_value: true,
+    description: "Seven-axis groups, searchPositionIK only. If true (default), the plugin first moves all seven joints from the seed towards the target by a few local steps. If this reaches the pose inside the joint limits, the joint vector reached is offered as the first candidate, so that consecutive solutions along a Cartesian path stay close together. The angle that the redundant joint has there is then tried together with its seed angle, before the stepping of the redundant joint. If false, the redundant joint keeps its seed angle as long as a solution exists there.",
+  }

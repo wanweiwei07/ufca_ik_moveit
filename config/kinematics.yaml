@@ -1,0 +1,25 @@
+# Example kinematics.yaml for the ufca_ik kinematics plugin.
+# Replace "arm" by the name of the planning group in the SRDF file. The group must be one chain with six revolute
+# (or continuous) joints, or with seven of them.
+
+arm:
+  # The one line that selects the plugin:
+  kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin
+
+  # Standard MoveIt settings.
+  # Seven-axis groups: step in radians of the redundant joint during a search. Not used by six-axis groups.
+  kinematics_solver_search_resolution: 0.1
+  # Time in seconds that one search may take. A six-axis query takes tens of microseconds.
+  kinematics_solver_timeout: 0.05
+
+  # Parameters of this plugin. All are optional; the values below are the defaults.
+  # Seven-axis groups: name of the joint that is held while the other six are solved.
+  # Empty: the third joint of the chain, counted from the base.
+  redundant_joint: ""
+  # Multi-solution getPositionIK: if a joint may turn more than one full turn, return every equivalent
+  # angle q + 2 pi k inside the limits (true) or only the one closest to the seed (false).
+  return_all_turns: true
+  # Seven-axis groups, searchPositionIK: a search first follows the seed with all seven joints, so that the
+  # redundant joint moves smoothly along a Cartesian path (true). With false the redundant joint keeps its seed
+  # angle as long as a solution exists there. See README.md.
+  seed_continuation: true

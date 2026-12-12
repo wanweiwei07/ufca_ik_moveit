@@ -1,0 +1,64 @@
+<?xml version="1.0"?>
+<!-- Kinova Gen3, seven axes: kinematics only (joint frames, axes, limits where the source gives them), no meshes.
+     Source: https://github.com/Kinovarobotics/ros_kortex (branch noetic-devel), kortex_description/arms/gen3/7dof/urdf/GEN3-7DOF-NOVISION_FOR_URDF_ARM_V12.urdf, read on 2026-12-10; written by experiments/general6r/make_extra_robots.py -->
+<robot name="gen3_7dof">
+  <link name="base_link"/>
+  <link name="link1"/>
+  <link name="link2"/>
+  <link name="link3"/>
+  <link name="link4"/>
+  <link name="link5"/>
+  <link name="link6"/>
+  <link name="link7"/>
+  <link name="tip"/>
+  <joint name="joint_1" type="continuous">
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <origin xyz="0 0 0.15643" rpy="3.1416 2.7629E-18 -4.9305E-36"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <joint name="joint_2" type="revolute">
+    <parent link="link1"/>
+    <child link="link2"/>
+    <origin xyz="0 0.005375 -0.12838" rpy="1.5708 2.1343E-17 -1.1102E-16"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.24" upper="2.24"/>
+  </joint>
+  <joint name="joint_3" type="continuous">
+    <parent link="link2"/>
+    <child link="link3"/>
+    <origin xyz="0 -0.21038 -0.006375" rpy="-1.5708 1.2326E-32 -2.9122E-16"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <joint name="joint_4" type="revolute">
+    <parent link="link3"/>
+    <child link="link4"/>
+    <origin xyz="0 0.006375 -0.21038" rpy="1.5708 -6.6954E-17 -1.6653E-16"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.57" upper="2.57"/>
+  </joint>
+  <joint name="joint_5" type="continuous">
+    <parent link="link4"/>
+    <child link="link5"/>
+    <origin xyz="0 -0.20843 -0.006375" rpy="-1.5708 2.2204E-16 -6.373E-17"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <joint name="joint_6" type="revolute">
+    <parent link="link5"/>
+    <child link="link6"/>
+    <origin xyz="0 0.00017505 -0.10593" rpy="1.5708 9.2076E-28 -8.2157E-15"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.09" upper="2.09"/>
+  </joint>
+  <joint name="joint_7" type="continuous">
+    <parent link="link6"/>
+    <child link="link7"/>
+    <origin xyz="0 -0.10593 -0.00017505" rpy="-1.5708 -5.5511E-17 9.6396E-17"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <joint name="end_effector" type="fixed">
+    <parent link="link7"/>
+    <child link="tip"/>
+    <origin xyz="0 0 -0.0615250000000001" rpy="3.14159265358979 1.09937075168372E-32 0"/>
+  </joint>
+</robot>

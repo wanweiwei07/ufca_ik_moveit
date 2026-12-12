@@ -1,0 +1,8 @@
+<library path="ufca_ik_kinematics_plugin">
+  <class name="ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin" type="ufca_ik_kinematics_plugin::UfcaIKKinematicsPlugin" base_class_type="kinematics::KinematicsBase">
+    <description>
+      All inverse kinematics solutions of a chain with six revolute joints, or with seven of which one is held.
+      The chain is read from the robot model at start-up; nothing is generated per robot.
+    </description>
+  </class>
+</library>

@@ -1,0 +1,56 @@
+<?xml version="1.0"?>
+<!-- Kinova JACO 2, six axes, non-spherical wrist (j2n6s300): kinematics only (joint frames, axes, limits where the source gives them), no meshes.
+     Source: https://github.com/Kinovarobotics/kinova-ros (branch master), kinova_description/urdf/j2n6s300.xacro, read on 2026-12-10; written by experiments/general6r/make_extra_robots.py -->
+<robot name="jaco2_j2n6s300">
+  <link name="base_link"/>
+  <link name="link1"/>
+  <link name="link2"/>
+  <link name="link3"/>
+  <link name="link4"/>
+  <link name="link5"/>
+  <link name="link6"/>
+  <link name="tip"/>
+  <joint name="joint_1" type="continuous">
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <origin xyz="0.0 0.0 0.15675" rpy="0.0 3.141592653589793 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+  </joint>
+  <joint name="joint_2" type="revolute">
+    <parent link="link1"/>
+    <child link="link2"/>
+    <origin xyz="0.0 0.0016 -0.11875" rpy="-1.5707963267948966 0.0 3.141592653589793"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <limit lower="0.8203047484373349" upper="5.462880558742252"/>
+  </joint>
+  <joint name="joint_3" type="revolute">
+    <parent link="link2"/>
+    <child link="link3"/>
+    <origin xyz="0.0 -0.41 0.0" rpy="0.0 3.141592653589793 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <limit lower="0.33161255787892263" upper="5.951572749300664"/>
+  </joint>
+  <joint name="joint_4" type="continuous">
+    <parent link="link3"/>
+    <child link="link4"/>
+    <origin xyz="0.0 0.2073 -0.0114" rpy="-1.5707963267948966 0.0 3.141592653589793"/>
+    <axis xyz="0.0 0.0 1.0"/>
+  </joint>
+  <joint name="joint_5" type="continuous">
+    <parent link="link4"/>
+    <child link="link5"/>
+    <origin xyz="0.0 -0.03703 -0.06414" rpy="1.0471975511965976 0.0 3.141592653589793"/>
+    <axis xyz="0.0 0.0 1.0"/>
+  </joint>
+  <joint name="joint_6" type="continuous">
+    <parent link="link5"/>
+    <child link="link6"/>
+    <origin xyz="0.0 -0.03703 -0.06414" rpy="1.0471975511965976 0.0 3.141592653589793"/>
+    <axis xyz="0.0 0.0 1.0"/>
+  </joint>
+  <joint name="end_effector_offset" type="fixed">
+    <parent link="link6"/>
+    <child link="tip"/>
+    <origin xyz="0.0 0.0 -0.16" rpy="3.141592653589793 0.0 1.5707963267948966"/>
+  </joint>
+</robot>
