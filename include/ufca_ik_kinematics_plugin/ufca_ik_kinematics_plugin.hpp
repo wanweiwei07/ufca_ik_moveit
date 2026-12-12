@@ -15,7 +15,7 @@
 #include <moveit_msgs/msg/move_it_error_codes.hpp>
 #include <rclcpp/rclcpp.hpp>
 
-// MoveIt renamed its headers from .h to .hpp.  Only the .hpp names (ROS 2 Kilted) were tested.
+// MoveIt renamed its headers from .h to .hpp.
 #if __has_include(<moveit/kinematics_base/kinematics_base.hpp>)
 #include <moveit/kinematics_base/kinematics_base.hpp>
 #else

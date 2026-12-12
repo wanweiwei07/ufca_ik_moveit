@@ -11,16 +11,15 @@ Nothing is generated per robot. The plugin reads the kinematic chain of the plan
 when MoveIt starts, which took less than one millisecond in the tests. This is the difference to the IKFast plugin,
 which needs a generated solver for every robot and every choice of the free joint.
 
-The plugin was built and tested on ROS 2 Kilted (Ubuntu 24.04, MoveIt 2.14.1) only. The code selects the MoveIt
-header names (`.hpp` or `.h`) with `__has_include`, so that it may compile on Jazzy and Humble, but this was not
-tried.
+The workflow of this repository builds the plugin and runs its tests on ROS 2 Humble, Jazzy and Kilted. The numbers
+in this document were measured on Kilted (Ubuntu 24.04, MoveIt 2.14.1).
 
 ## Build
 
 Clone the repository into the `src` folder of a colcon workspace and build it.
 
 ```bash
-source /opt/ros/kilted/setup.bash
+source /opt/ros/jazzy/setup.bash        # or humble, kilted
 cd ~/my_ws/src
 git clone https://github.com/wanweiwei07/ufca_ik_moveit.git
 cd ~/my_ws
