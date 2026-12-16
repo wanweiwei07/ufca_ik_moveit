@@ -53,14 +53,14 @@ const std::size_t MAX_TURN_CANDIDATES = 100000;  // guard of the enumeration of 
 
 std::atomic<std::uint64_t> next_instance_id{ 1 };
 
-// The solver prepared for the last angle of the held joint, one buffer per thread.  The preparation takes about ten
-// times as long as a query, and consecutive queries often hold the joint at the same angle.
+// The solver prepared for the last angle of the held joint, one buffer per thread.  Consecutive queries often hold the
+// joint at the same angle, and the buffer keeps the counts of the solver (how often each set of retained joints
+// passed its test) while the angle changes.
 struct PreparedRobot
 {
   std::uint64_t instance = 0;
   int held = -1;
   double angle = 0.0;
-  bool full = false;
   std::vector<double> buffer;
 };
 
@@ -453,8 +453,6 @@ bool UfcaIKKinematicsPlugin::initialize(const rclcpp::Node::SharedPtr& node,
   const double held_angle = held >= 0 ? q_test[held] : 0.0;
   double B[16], Fs[96];
   solverModel(held, held_angle, B, Fs);
-  std::vector<double> robot(robotBufferSize());
-  ufcaik_init(B, Fs, robot.data());
   Eigen::Isometry3d by_solver_model = fromRowMajor(B);
   for (std::size_t j = 0, k = 0; j < joints_.size(); ++j)
   {
@@ -474,7 +472,13 @@ bool UfcaIKKinematicsPlugin::initialize(const rclcpp::Node::SharedPtr& node,
   robot7_.clear();
   robot7_held_ = -1;
   if (held < 0)
-    robot6_ = robot;
+  {
+    // The first counts of the solver are made here, with targets of the arm itself, so that the set of retained
+    // joints that the first queries try does not depend on these queries or on the timing of the threads.
+    robot6_.assign(robotBufferSize(), 0.0);
+    ufcaik_init(B, Fs, robot6_.data());
+    ufcaik_settle(robot6_.data());
+  }
   else
     prepareHeldTemplate(held);
   instance_id_ = next_instance_id.fetch_add(1);
@@ -532,16 +536,18 @@ bool UfcaIKKinematicsPlugin::setRedundantJoints(const std::vector<unsigned int>&
 
 void UfcaIKKinematicsPlugin::prepareHeldTemplate(int held)
 {
-  // One complete preparation (ufcaik_init) at an angle of the held joint that has no special value.  It chooses the
-  // order in which the sets of retained joints are tried.  The preparations for the angles of the queries take this
-  // order (ufcaik_init_like) and are about ten times faster.  A query still tests its set on its own target and
-  // goes on to the other sets, so an order that does not suit a special angle costs time and no solutions.
+  // The solver for an angle of the held joint that has no special value, with its first counts (ufcaik_settle): they
+  // say which set of retained joints passes its test for this arm.  The buffer of each thread starts with these
+  // counts (ufcaik_init_like), so that the first query of a thread already tries a set that suits the arm.  A query
+  // still tests the set on its own target and goes on to the fallback, so counts that do not suit a special angle
+  // cost time and no solutions.
   const ChainJoint& j = joints_[held];
   const double angle = j.bounded ? j.lower + 0.3819660113 * (j.upper - j.lower) : 0.7390851332;
   double B[16], Fs[96];
   solverModel(held, angle, B, Fs);
   robot7_.assign(robotBufferSize(), 0.0);
   ufcaik_init(B, Fs, robot7_.data());
+  ufcaik_settle(robot7_.data());
   robot7_held_ = held;
 }
 
@@ -612,28 +618,40 @@ void UfcaIKKinematicsPlugin::solveHeld(const Eigen::Isometry3d& target, int held
 {
   out.clear();
   const void* robot = robot6_.data();
+  std::vector<double> fresh;  // seven-axis group, complete preparation: a solver without counts, for this call only
   if (held >= 0)
   {
-    // seven-axis group: the solver is prepared for this angle of the held joint in a buffer of the calling thread
-    // (the method is const), and the buffer is used again while the angle stays the same
-    static thread_local PreparedRobot prepared;
-    const bool full = full_preparation || robot7_.empty() || robot7_held_ != held;
-    if (prepared.instance != instance_id_ || prepared.held != held || prepared.angle != held_angle ||
-        prepared.full != full || prepared.buffer.empty())
+    double B[16], Fs[96];
+    if (full_preparation || robot7_.empty() || robot7_held_ != held)
     {
-      double B[16], Fs[96];
       solverModel(held, held_angle, B, Fs);
-      prepared.buffer.resize(robotBufferSize());
-      if (full)
-        ufcaik_init(B, Fs, prepared.buffer.data());
-      else  // with the order of the sets of retained joints that initialize() chose
-        ufcaik_init_like(B, Fs, robot7_.data(), prepared.buffer.data());
-      prepared.instance = instance_id_;
-      prepared.held = held;
-      prepared.angle = held_angle;
-      prepared.full = full;
+      fresh.resize(robotBufferSize());
+      ufcaik_init(B, Fs, fresh.data());
+      robot = fresh.data();
     }
-    robot = prepared.buffer.data();
+    else
+    {
+      // The solver is prepared for this angle of the held joint in a buffer of the calling thread (the method is
+      // const).  The buffer starts with the counts of the solver that initialize() prepared.  When the angle changes,
+      // only the links are replaced, and the buffer keeps what the solves of this thread have counted.
+      static thread_local PreparedRobot prepared;
+      if (prepared.instance != instance_id_ || prepared.held != held || prepared.buffer.empty())
+      {
+        solverModel(held, held_angle, B, Fs);
+        prepared.buffer.resize(robotBufferSize());
+        ufcaik_init_like(B, Fs, robot7_.data(), prepared.buffer.data());
+        prepared.instance = instance_id_;
+        prepared.held = held;
+        prepared.angle = held_angle;
+      }
+      else if (prepared.angle != held_angle)
+      {
+        solverModel(held, held_angle, B, Fs);
+        ufcaik_relink(B, Fs, prepared.buffer.data());
+        prepared.angle = held_angle;
+      }
+      robot = prepared.buffer.data();
+    }
   }
   double T[16], Q[UFCAIK_MAX_SOLUTIONS * 6];
   int info[UFCAIK_INFO_SIZE] = { 0 };

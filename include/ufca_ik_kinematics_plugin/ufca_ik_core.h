@@ -11,18 +11,30 @@
 extern "C" {
 /// Size in bytes of the opaque robot buffer (it holds doubles: allocate it with the alignment of double).
 int ufcaik_robot_size();
-/// Prepares the robot buffer.  B: double[16], Fs: double[6 * 16].
+/// Prepares the robot buffer.  B: double[16], Fs: double[6 * 16].  Lengths in meters (the core converts an arm whose
+/// six link offsets add up to more than 50, which it takes to be given in millimeters, and then its targets too).
+/// Since version 0.2.0 of the core this takes a few microseconds, because nothing is tested here.  The core counts
+/// during the solves how often the 16 x 16 problem of each of its six sets of retained joints passed its rank test,
+/// and a solve tries the first set, in a fixed order, that seldom failed.
 void ufcaik_init(const double* B, const double* Fs, void* robot);
-/// Addition of this package (src/ufca_ik_core_unit.cpp): prepares the robot buffer for a manipulator that is a
-/// variation of the prepared manipulator `like`, for example the same seven-axis arm with another angle of the held
-/// joint.  The order in which the sets of retained joints are tried is taken from `like` instead of being chosen
-/// again, which is the slow part of ufcaik_init.  ufcaik_solve still tests the set on every target and goes on to
-/// the other sets and to the fallback, so the solutions are the same.
+/// Makes the first counts with three random targets of the manipulator itself, so that the set tried by the first
+/// solves does not depend on the targets of the caller.  Optional.
+void ufcaik_settle(const void* robot);
+/// New links for a prepared robot buffer.  The counts are kept.  For manipulators that differ in the shape of a link
+/// only, such as a seven-axis arm with one joint held at different angles.
+void ufcaik_relink(const double* B, const double* Fs, void* robot);
+/// Addition of this package (src/ufca_ik_core_unit.cpp): ufcaik_init, and then the counts of the prepared manipulator
+/// `like` are copied.  For a manipulator that is a variation of `like`, for example the same seven-axis arm with
+/// another angle of the held joint.  ufcaik_solve still tests the set on every target and goes on to the fallback,
+/// so the solutions are the same.
 void ufcaik_init_like(const double* B, const double* Fs, const void* like, void* robot);
-/// All solutions for the target T (double[16]).  Q: double[32 * 6], solution i is Q[i * 6 + j], angles in [-pi, pi).
+/// All solutions for the target T (double[16]).  Q: double[32 * 6], solution i is Q[i * 6 + j], angles in [-pi, pi),
+/// ordered by the first joint angle, then the second, and so on.
 /// info: int[8] or nullptr; info[0] = 1 if the target is regular, 0 if the core reports it as degenerate
 /// (the returned set may then be incomplete).  Returns the number of solutions (at most 32).
-/// The robot buffer is only read: concurrent calls on the same buffer are allowed.
+/// A solve updates the counts in the robot buffer, although the pointer is const.  The counts are atomic, so
+/// concurrent calls on the same buffer are allowed.  ufcaik_init, ufcaik_init_like and ufcaik_relink must not run
+/// on a buffer at the same time as another call on it.
 int ufcaik_solve(const void* robot, const double* T, double* Q, int* info);
 }
 

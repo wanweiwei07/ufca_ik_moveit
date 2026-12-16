@@ -5,7 +5,7 @@ one joint held. It wraps the solver of the paper "Unified, fast, and complete al
 manipulators" by Weiwei Wan and Kensuke Harada. The solver returns all inverse kinematics solutions of a 6R arm of
 any geometry. The arm does not need a spherical wrist, parallel axes, or intersecting axes. The source of the solver
 is the repository [ufca_ik](https://github.com/wanweiwei07/ufca_ik), and `ufca_ik` is only the name of the
-repository and of the packages.
+repository and of the packages. This package contains version 0.2.2 of the solver.
 
 Nothing is generated per robot. The plugin reads the kinematic chain of the planning group from the robot model
 when MoveIt starts, which took less than one millisecond in the tests. This is the difference to the IKFast plugin,
@@ -138,9 +138,9 @@ six-axis problems and takes 2 to 4 ms.
 `getLinkNames` lists these links, and `getJointNames` lists the six or seven joints from the base to the tip.
 
 Two methods are added to the MoveIt interface for users who link the library directly. `solveAllNoLimits` returns
-the solutions exactly as the solver gives them, with angles in [-pi, pi) and without joint limits. Its last argument
-selects a complete preparation of the solver, which is used in the tests. `forwardKinematics` returns the pose of
-the tip frame.
+the solutions exactly as the solver gives them, with angles in [-pi, pi), ordered by the joint angles, and without
+joint limits. Its last argument selects a solver without counts (see "Seven-axis arms"), which is used in the tests.
+`forwardKinematics` returns the pose of the tip frame.
 
 ## Seven-axis arms
 
@@ -160,14 +160,16 @@ The redundant joint must leave a 6R arm with isolated solutions. If the elbow jo
 shoulder and a spherical wrist is held, the six free joints have a continuum of solutions or none for every pose,
 and the plugin reports every target as degenerate. Another joint has to be chosen for such an arm.
 
-The solver has to be prepared for every angle of the redundant joint, because the six free joints form another 6R
-arm for every angle. A complete preparation takes about 0.4 ms. Most of this time is the choice of the order in
-which the six sets of retained joints of the solver are tried. The plugin makes this choice once when it starts.
-For the angles of the queries it computes only the parts that depend on the angle, which takes a few microseconds.
-A query still tests the set of retained joints on its own target and goes on to the other sets, so the order
-affects the time and not the solutions. In the tests, 5,082 targets on five arms gave the same 31,542 solutions with
-both preparations. Every joint was used as the redundant joint, and its angle included the special values 0,
-90 degrees, 180 degrees, and the joint limits. A single query of a seven-axis arm takes 37 to 57 microseconds.
+The six free joints form another 6R arm for every angle of the redundant joint, so the solver gets new links for
+every angle. This takes a few microseconds, because the solver tests nothing when it is prepared. The solver has six
+sets of retained joints. It counts during the queries how often the problem of each set passed its rank test, and a
+query tries the first set that seldom failed. A failure at a degenerate target is not counted. The plugin makes the
+first counts once when it starts, at an angle of the redundant joint that has no special value. Every thread starts
+with these counts and keeps its own counts while the angle changes. A query still tests the set on its own target
+and goes on to the fallback of the solver when the test fails, so the counts affect the time and not the solutions. In the tests, 5,082 targets on five arms gave the
+same 31,542 solutions with the counts of the thread and with a solver that had no counts. Every joint was used as
+the redundant joint, and its angle included the special values 0, 90 degrees, 180 degrees, and the joint limits. A
+single query of a seven-axis arm takes 37 to 43 microseconds.
 
 ### How a search proceeds
 
@@ -220,15 +222,18 @@ members of such a continuum, or no solution at all, and it reports the target as
 adds one more solution. It refines the seed towards the target with a local numerical iteration and keeps the result
 if it reproduces the pose. A seed at or near the singular configuration therefore gets the solution next to it. A
 seed far from it gets one of the members that the solver returns, if there is one. The set of solutions of a
-degenerate target is not complete.
+degenerate target is not complete, and which members the solver returns can depend on its counts, that is, on the
+earlier queries.
 
-Close to a singular configuration two solutions lie close together. The solver treats solutions within 1e-4 rad as
+Close to a singular configuration two solutions lie close together. The solver treats solutions within 1e-5 rad as
 one solution.
 
 ## Threads
 
-After `initialize` the query methods only read the object, and every query works in buffers of its own thread. The
-same plugin object can be used from several threads at the same time. `initialize`, `setRedundantJoints` and
+After `initialize` the query methods change nothing in the object except the counts of the solver, which are atomic,
+and every query works in buffers of its own thread. The same plugin object can be used from several threads at the
+same time. The counts decide which set of retained joints a query tries first. The time of a query can therefore
+depend on the earlier queries, and the solutions of a regular target do not. `initialize`, `setRedundantJoints` and
 `setSearchDiscretization` must not run at the same time as a query.
 
 ## What is not supported

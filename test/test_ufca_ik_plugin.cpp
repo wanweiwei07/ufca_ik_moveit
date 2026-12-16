@@ -509,10 +509,11 @@ TEST_P(SevenAxis, SeedContinuation)
   EXPECT_NEAR(sol[h], q[h], 1e-12);
 }
 
-// The preparation of the solver for an angle of the held joint takes the order of the sets of retained joints that
-// initialize() chose (ufcaik_init_like).  The solutions must be those of a complete preparation (ufcaik_init),
-// also at special angles of the held joint, at which other sets of retained joints can be the regular ones.
-TEST_P(SevenAxis, FastPreparationGivesTheSameSolutions)
+// The solver of a thread starts with the counts that initialize() made (ufcaik_init_like) and keeps what its own
+// solves count while the angle of the held joint changes (ufcaik_relink).  The counts decide which set of retained
+// joints is tried first.  The solutions must be those of a solver without counts (ufcaik_init), also at special
+// angles of the held joint, at which other sets of retained joints can be the regular ones.
+TEST_P(SevenAxis, SolverCountsDoNotChangeTheSolutions)
 {
   const TestRobot r = namedRobot(GetParam());
   ASSERT_TRUE(r.model);
@@ -525,7 +526,7 @@ TEST_P(SevenAxis, FastPreparationGivesTheSameSolutions)
     const double special[] = { 0.0, 1.5707963267948966, -1.5707963267948966, 3.141592653589793, r.lower[h], r.upper[h] };
     int compared = 0, different = 0, degenerate = 0, different_degenerate = 0, missing_generating = 0;
     std::size_t solutions = 0;
-    std::vector<double> t_fast, t_full;
+    std::vector<double> t_kept, t_fresh;
     const int n = 150;
     for (int i = 0; i < n; ++i)
     {
@@ -538,25 +539,25 @@ TEST_P(SevenAxis, FastPreparationGivesTheSameSolutions)
           q[h] = v;
       }
       const Eigen::Isometry3d target = statePose(r, q);
-      std::vector<std::vector<double>> fast, full;
-      bool regular_fast = false, regular_full = false;
+      std::vector<std::vector<double>> kept, fresh;
+      bool regular_kept = false, regular_fresh = false;
       auto t0 = std::chrono::steady_clock::now();
-      plugin.solveAllNoLimits(target, q[h], fast, &regular_fast, false);
-      const double seconds_fast = secondsSince(t0);
+      plugin.solveAllNoLimits(target, q[h], kept, &regular_kept, false);
+      const double seconds_kept = secondsSince(t0);
       t0 = std::chrono::steady_clock::now();
-      plugin.solveAllNoLimits(target, q[h], full, &regular_full, true);
-      const double seconds_full = secondsSince(t0);
+      plugin.solveAllNoLimits(target, q[h], fresh, &regular_fresh, true);
+      const double seconds_fresh = secondsSince(t0);
       if (!is_special)  // a special angle repeats, and the thread keeps the solver that it prepared last
       {
-        t_fast.push_back(seconds_fast);
-        t_full.push_back(seconds_full);
+        t_kept.push_back(seconds_kept);
+        t_fresh.push_back(seconds_fresh);
       }
-      // the same set of solutions: every solution of one preparation is among those of the other
-      bool same = fast.size() == full.size();
-      for (const std::vector<double>& a : fast)
+      // the same set of solutions: every solution of one solver is among those of the other
+      bool same = kept.size() == fresh.size();
+      for (const std::vector<double>& a : kept)
       {
         bool found = false;
-        for (const std::vector<double>& b : full)
+        for (const std::vector<double>& b : fresh)
         {
           double worst = 0;
           for (std::size_t j = 0; j < a.size(); ++j)
@@ -566,17 +567,17 @@ TEST_P(SevenAxis, FastPreparationGivesTheSameSolutions)
         same = same && found;
       }
       bool generating = false;
-      for (const std::vector<double>& a : fast)
+      for (const std::vector<double>& a : kept)
       {
         double worst = 0;
         for (std::size_t j = 0; j < a.size(); ++j)
           worst = std::max(worst, std::fabs(wrapToPi(a[j] - q[j])));
         generating = generating || worst < 1e-5;
       }
-      if (regular_fast && regular_full)
+      if (regular_kept && regular_fresh)
       {
         ++compared;
-        solutions += full.size();
+        solutions += fresh.size();
         different += same ? 0 : 1;
         missing_generating += generating ? 0 : 1;
       }
@@ -587,15 +588,15 @@ TEST_P(SevenAxis, FastPreparationGivesTheSameSolutions)
       }
     }
     std::printf("[stats] %-16s held joint %u: regular targets=%d with %zu solutions, different sets=%d, generating vector "
-                "missing=%d | degenerate targets=%d, different sets=%d | preparation and query, median: order of "
-                "initialize %.1f us, complete %.1f us\n",
+                "missing=%d | degenerate targets=%d, different sets=%d | preparation and query, median: solver of "
+                "the thread %.1f us, solver without counts %.1f us\n",
                 GetParam().c_str(), h + 1, compared, solutions, different, missing_generating, degenerate,
-                different_degenerate, 1e6 * median(t_fast), 1e6 * median(t_full));
+                different_degenerate, 1e6 * median(t_kept), 1e6 * median(t_fresh));
     std::fflush(stdout);
     EXPECT_EQ(different, 0);
     EXPECT_EQ(missing_generating, 0);
     // An arm with a spherical shoulder and a spherical wrist whose elbow is held has a continuum of solutions or
-    // none for every target: then all targets are reported as degenerate by both preparations.
+    // none for every target: then all targets are reported as degenerate by both solvers.
     EXPECT_TRUE(compared > n / 2 || degenerate == n);
   }
 }

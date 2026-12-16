@@ -112,9 +112,10 @@ public:
    * @param solutions   joint vectors in the order of getJointNames(); each one passed the forward kinematics check
    * @param regular     if not null: false when the solver reports the target as degenerate (a solution with a
    *                    singular Jacobian or a continuum of solutions); the set may then be incomplete
-   * @param full_preparation  seven-axis group: prepare the solver for this angle of the held joint from scratch
-   *                    (ufcaik_init, about 0.4 ms) instead of with the order of the sets of retained joints that was
-   *                    chosen at initialize().  The solutions are the same; the argument exists for checks.
+   * @param full_preparation  seven-axis group: solve with a solver that has no counts (ufcaik_init) instead of with
+   *                    the solver of the calling thread, which holds the counts of initialize() and of the earlier
+   *                    queries of the thread.  The counts decide which set of retained joints is tried first.  The
+   *                    solutions are the same; the argument exists for checks.
    * @return false if the plugin is not initialized
    */
   bool solveAllNoLimits(const Eigen::Isometry3d& pose, double held_angle, std::vector<std::vector<double>>& solutions,
@@ -160,7 +161,8 @@ private:
   /// reaches from the seed is added (see refineFromSeed).
   void solveHeld(const Eigen::Isometry3d& target, int held, double held_angle, std::vector<std::vector<double>>& out,
                  bool* regular, const std::vector<double>* seed, bool full_preparation = false) const;
-  /// Seven-axis group: prepares the solver completely for one generic angle of the held joint (see robot7_).
+  /// Seven-axis group: prepares the solver for one generic angle of the held joint and makes its first counts (see
+  /// robot7_).
   void prepareHeldTemplate(int held);
   /// Local refinement of the seed towards the target (Levenberg-Marquardt on the pose error; the held joint is
   /// fixed, held = -1 moves all joints).  Used for degenerate targets, where the solutions can form a continuum of
@@ -191,10 +193,11 @@ private:
   Eigen::Isometry3d tip_offset_;    // from the frame of the last active joint (after its rotation) to the tip frame
   std::vector<std::string> joint_names_;
   std::vector<std::string> link_names_;
-  std::vector<double> robot6_;      // robot buffer of the solver for a six-axis chain (read-only after initialize)
-  std::vector<double> robot7_;      // seven-axis chain: the solver prepared completely for one generic angle of the
-                                    // held joint robot7_held_; later preparations take its order of the sets of
-                                    // retained joints (read-only after initialize / setRedundantJoints)
+  std::vector<double> robot6_;      // robot buffer of the solver for a six-axis chain (after initialize the queries
+                                    // change only its atomic counts, so they may run at the same time)
+  std::vector<double> robot7_;      // seven-axis chain: the solver for one generic angle of the held joint
+                                    // robot7_held_, with its first counts; the solver of each thread starts with
+                                    // these counts (read-only after initialize / setRedundantJoints)
   int robot7_held_;
   int held_default_;                // held joint chosen at initialize (seven-axis group), -1 otherwise
   double search_discretization_;    // step of the held joint given to initialize

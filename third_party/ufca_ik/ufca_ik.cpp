@@ -3,16 +3,45 @@
 //
 //   FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6        4x4 matrices, row-major double[16]
 //
-//   ufcaik_init(B, Fs, robot)                 once per robot (left sides of the two write-ups, choice of the kept joints)
+//   ufcaik_init(B, Fs, robot)                 once per robot (left sides of the two write-ups)
 //   ufcaik_solve(robot, T, Q, info)           all solutions for one target; returns their number, Q[i*6 + j]
 //   ufcaik_bench(robot, Ts, n, reps, nsol)    seconds for reps * n solves (timed inside)
 //   ufcaik_solve_batch(robot, Ts, n, Q, cnt, nthreads)   many targets on several threads
+//   ufcaik_settle(robot)                      fixes which set of retained joints is tried first (see below); optional
+//   ufcaik_relink(B, Fs, robot)               new links for a robot that was initialized, what was learned is kept
+//
+// Retained joints (since version 0.2.0).  There are six sets of retained joints (kept triples).  For a target, the 16 x 16
+// problem of ONE set is tried.  If its rank test passes, the solutions follow from it.  If not, the 24 x 24 fallback is used,
+// which chooses among the six sets by itself.  Nothing is tested at construction.  Which set is tried is decided from what the
+// solves have seen: the passes and the failures of each set are counted, and old counts fade.  The set tried is the first one,
+// in a fixed order, that seldom fails; a set that keeps failing gives way to the next one, and when the targets change, the
+// choice follows.  A failure is counted only when the solve ends with the target reported as regular (since version 0.2.2).
+// A degenerate target, one with a continuum of solutions for example, can make the 16 x 16 problem of a set fail that passes
+// for the regular targets of the arm, so its failure says nothing about the set.  The counts only decide which set is tried
+// first: whatever they hold, every target is solved by a set that passes the test or by the fallback.  The solutions are returned in a fixed order, so that the same target gives the same
+// list whichever set has solved it.
+//
+// Order of the solutions and joint limits.  Without joint limits (ufcaik_set_limits not called) the solutions are ordered by the
+// first joint angle, then the second, and so on.  With joint limits, every angle of a joint that has a limit is given in the
+// turn that lies nearest to the middle of its range; the margin of a solution is the distance of its angle from the nearer
+// limit, as a share of the range, for the joint where this is smallest; the solutions are ordered by this margin, the largest
+// first.  Solutions outside the limits have a negative margin: they are returned as well, after the others.  info[6] is the
+// number of solutions inside the limits, and ufcaik_margins gives the margin of each returned solution.
+// ufcaik_settle makes the first counts with random targets of the arm itself (optional).  ufcaik_solve_batch learns from its
+// first targets one after the other and then tries the same set for all the others, so that its result does not depend on
+// the number of threads or on their timing.  A robot may be shared between threads at any time: the counts are atomic.
+//
+// Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be
+// given in millimeters: the arm and every target are then converted to meters inside.  Two joint vectors closer than
+// 1e-5 rad (norm of the six joint differences) are one solution and are returned once.
 //
 // Build (MinGW):  g++ -O3 -march=native -shared -static -o ufca_ik.dll ufca_ik.cpp
 #include <cmath>
 #include <cstring>
 #include <chrono>
 #include <algorithm>
+#include <atomic>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -25,7 +54,8 @@
 namespace {
 const double PI = 3.14159265358979323846;
 const int MAXR = 28;                       // rows of the merged system (12 in general, more when a right side loses rank)
-const int MAXSOL = 64;
+const int MAXSOL = 64;                     // pairs (q3, q5) read at one root q4
+const int MAXC = 640;                      // candidates of one target: 24 roots q4 x 13 pairs x 2 values of q2 at most
 const double DELTAS[4] = {0.6435, 2.2143, -1.3101, -2.8274};
 const double ROOT_TOL = 2e-3, SING_TOL = 1e-3;   // loose: every candidate is refined and its pose is checked
 int g_stage = 99;                         // for profiling: stop after this step
@@ -40,11 +70,14 @@ struct Robot {
     double B[16], Bi[16], F[6][16], Fi[6][16];
     double Lk[6][2][27 * 14];              // left sides of write-ups A, B for each kept triple k where they do not depend on
                                            // the target: [a3*9 + a4*3 + a5][quantity], coefficients of (1, cos, sin)^3
-    int ks[6], nk;                         // kept triples whose 16 x 16 pencil is regular, cheapest first (chosen at init)
+    mutable std::atomic<int> np[6], nf[6];     // passes and failures of the 16 x 16 problem of each kept triple, as counted so far
+    mutable std::atomic<int> stale;            // solves for which no triple qualified, since the counts were last cleared
     double G[12 * 2 * MAXR], G3[3 * MAXR]; // fixed generic matrices for the compression to square
     double G8[8 * MAXR];
     double CG[3], SG[3], D3[9];
-    double tol;
+    double tol;                            // largest pose residual of a returned solution
+    double lo[6], hi[6]; int nlim;         // joint limits [rad]; joint c has one if lo[c] < hi[c]; nlim: how many joints have one
+    double unit;                           // 1, or 1e-3 when the lengths were given in millimeters (B, F are in meters)
 };
 
 // ---------------------------------------------------------------- 4x4 helpers
@@ -604,7 +637,7 @@ int complete(const Chain& ch, const double* W, double t3, double t4, double t5, 
         double al = pb / n0, h = 1 - al * al;
         if (h >= -1e-9) { double rt = std::sqrt(std::max(h, 0.0)); for (int sg = -1; sg <= 1; sg += 2) q2s[nq++] = std::atan2(al * e0[1] + sg * rt * e1[1], al * e0[0] + sg * rt * e1[0]); }
     }
-    for (int i = 0; i < nq && cnt < MAXSOL; i++) {
+    for (int i = 0; i < nq && cnt < MAXC; i++) {
         double Y[16]; rz_left(std::cos(q2s[i]), std::sin(q2s[i]), V, tmp); mul44(F1, tmp, Y);
         double yu[2] = {Y[2], Y[6]}, yp[2] = {Y[3], Y[7]};
         double q1 = std::atan2(yu[0] * wu[1] - yu[1] * wu[0] + yp[0] * wp[1] - yp[1] * wp[0], yu[0] * wu[0] + yu[1] * wu[1] + yp[0] * wp[0] + yp[1] * wp[1]);
@@ -653,43 +686,87 @@ double polish(const Robot& rb, const double* T, double* q, double* jcond) {   //
     return res;
 }
 
-int solve(const Robot& rb, const double* T, double* Qout, int* info) {
+// A kept triple qualifies unless it has failed twice or more and in more than one eighth of its counted tries.  A triple that
+// was never tried qualifies.
+inline bool qualifies(const Robot& rb, int k) {
+    const int f = rb.nf[k].load(std::memory_order_relaxed), n = f + rb.np[k].load(std::memory_order_relaxed);
+    return !(f >= 2 && f * 8 > n);
+}
+// The kept triple whose 16 x 16 problem is tried: the first one in the order KORDER that qualifies.  If none does: the one
+// with the smallest share of failures, provided that share is below one half (a try that fails costs as much as it saves when
+// it passes); otherwise none (-1), and the fallback is used at once.  solving: the call belongs to a solve; in the case that
+// no triple qualifies the counts are cleared now and then, so that the triples are looked at again.
+inline int first_set(const Robot& rb, bool solving = false) {
+    int best = -1; double share = 0.5;
+    for (int i = 0; i < 6; i++) {
+        const int k = KORDER[i]; if (qualifies(rb, k)) return k;
+        const int f = rb.nf[k].load(std::memory_order_relaxed), n = f + rb.np[k].load(std::memory_order_relaxed);
+        if ((double)f / n < share) { share = (double)f / n; best = k; }
+    }
+    if (solving && rb.stale.fetch_add(1, std::memory_order_relaxed) >= 4096) {
+        for (int k = 0; k < 6; k++) { rb.np[k].store(0, std::memory_order_relaxed); rb.nf[k].store(0, std::memory_order_relaxed); }
+        rb.stale.store(0, std::memory_order_relaxed);
+    }
+    return best;
+}
+// what a solve has seen of the 16 x 16 problem of triple k: counted, and old counts fade (both are halved at 64 tries)
+inline void learn(const Robot& rb, int k, bool passed) {
+    (passed ? rb.np[k] : rb.nf[k]).fetch_add(1, std::memory_order_relaxed);
+    const int a = rb.np[k].load(std::memory_order_relaxed), b = rb.nf[k].load(std::memory_order_relaxed);
+    if (a + b >= 64) { rb.np[k].store(a / 2, std::memory_order_relaxed); rb.nf[k].store(b / 2, std::memory_order_relaxed); }
+}
+// whether triple k would qualify with one more failure counted (the counts are left as they are)
+inline bool qualifies_after_failure(const Robot& rb, int k) {
+    int a = rb.np[k].load(std::memory_order_relaxed), b = rb.nf[k].load(std::memory_order_relaxed) + 1;
+    if (a + b >= 64) { a /= 2; b /= 2; }
+    return !(b >= 2 && b * 8 > a + b);
+}
+
+// The 24 x 24 path of a target (in meters): the problem of the triple that is the best conditioned, which is the first good one
+// in the order: the triples that qualify, then the others.  failed16: the triple whose 16 x 16 try has just failed for this
+// target and is not counted yet (-1: none); it stands in the order where it would stand with that failure counted.  Returns the
+// number of roots q4; ch, wk and *kk are those of the triple used.  *regular is false if the problems of all six triples fail.
+// A target with a continuum of solutions usually leaves the problem of some triple regular (one whose joint q4 does not move
+// along the continuum); the continuum is then found when the other joints are read.
+int fallback24(const Robot& rb, const double* T, Chain& ch, Work& wk, double* th4, bool* regular, int* kk, int failed16) {
+    int fb[6], nf = 0, n4 = 0;
+    if (g_kept >= 0) fb[nf++] = g_kept;
+    else for (int pass = 0; pass < 2; pass++) for (int i = 0; i < 6; i++) {
+        const int k = KORDER[i]; if ((k == failed16 ? qualifies_after_failure(rb, k) : qualifies(rb, k)) == (pass == 0)) fb[nf++] = k;
+    }
+    double bestc = 1e301; int bi = 0, lasti = 0;
+    for (int i = 0; i < nf; i++) {
+        double cnd = 1e300; *kk = fb[i]; make_chain(rb, *kk, T, ch); equations(rb, ch, wk); wk.path = 24;
+        n4 = roots_q4(rb, wk, th4, regular, &cnd); lasti = i;
+        if (cnd < bestc) { bestc = cnd; bi = i; }
+        if (cnd < 1e7) break;
+    }
+    if (bi != lasti) {                                                     // the best one was not the last one computed
+        *kk = fb[bi]; make_chain(rb, *kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = roots_q4(rb, wk, th4, regular);
+    }
+    return n4;
+}
+
+// force16: -2 = the triple is chosen from the counts; otherwise this triple is tried (-1: none).  tally (12 ints, may be null):
+// the outcome of the 16 x 16 try is counted there, passes in [k] and failures in [6 + k], and the counts of the robot are left as they are.
+// A failure is counted only if the solve ends with the target reported as regular.
+int solve_meters(const Robot& rb, const double* T, double* Qout, int* info, int force16 = -2, int* tally = nullptr) {   // all solutions; the target in meters
     Work wk; Chain ch; double th4[24]; bool regular = false; int n4 = 0, kk = 0; wk.path = 16; wk.n = 0;
-    int list[6], nl = 0;
-    if (g_kept >= 0) list[nl++] = g_kept; else for (int i = 0; i < rb.nk; i++) list[nl++] = rb.ks[i];
+    const int k16 = g_kept >= 0 ? g_kept : force16 >= -1 ? force16 : first_set(rb, true);
     if (g_stage < 1) {                                                     // profiling: the equations of the first triple only
-        kk = nl ? list[0] : 0; make_chain(rb, kk, T, ch); equations(rb, ch, wk); return wk.n;
+        kk = k16 >= 0 ? k16 : 0; make_chain(rb, kk, T, ch); equations(rb, ch, wk); return wk.n;
     }
-    if (g_path != 24) for (int i = 0; i < nl && !regular; i++) {           // the first kept triple with a regular 16 x 16 pencil
-        kk = list[i]; make_chain(rb, kk, T, ch); equations(rb, ch, wk); n4 = roots_q4_16(rb, wk, th4, &regular);
+    int failed16 = -1;                                                     // the triple whose 16 x 16 try failed for this target
+    if (g_path != 24 && k16 >= 0) {                                        // the 16 x 16 problem of one kept triple
+        kk = k16; make_chain(rb, kk, T, ch); equations(rb, ch, wk); n4 = roots_q4_16(rb, wk, th4, &regular);
+        if (g_kept < 0) { if (!regular) failed16 = kk; else if (tally) tally[kk]++; else learn(rb, kk, true); }
     }
-    if (g_path != 24 && g_kept < 0) for (int i = 0; i < 6 && !regular; i++) {   // none of them: the triples that were not kept at init
-        bool in = false; for (int j = 0; j < nl; j++) in = in || list[j] == KORDER[i];
-        if (in) continue;
-        kk = KORDER[i]; make_chain(rb, kk, T, ch); equations(rb, ch, wk); n4 = roots_q4_16(rb, wk, th4, &regular);
-    }
-    if (!regular) {                                                        // none: the 24 x 24 path, on the triple whose problem is the
-        static const int ORDER[6] = {0, 5, 4, 1, 3, 2};                    // best conditioned (the first good one in the order)
-        int fb[6], nf = 0;
-        if (g_kept >= 0) fb[nf++] = g_kept;
-        else {
-            for (int i = 0; i < nl; i++) fb[nf++] = list[i];
-            for (int i = 0; i < 6; i++) { bool in = false; for (int j = 0; j < nl; j++) in = in || list[j] == ORDER[i]; if (!in) fb[nf++] = ORDER[i]; }
-        }
-        double bestc = 1e301; int bi = 0, lasti = 0;
-        for (int i = 0; i < nf; i++) {
-            double cnd = 1e300; kk = fb[i]; make_chain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24;
-            n4 = roots_q4(rb, wk, th4, &regular, &cnd); lasti = i;
-            if (cnd < bestc) { bestc = cnd; bi = i; }
-            if (cnd < 1e7) break;
-        }
-        if (bi != lasti) {                                                 // the best one was not the last one computed
-            kk = fb[bi]; make_chain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = roots_q4(rb, wk, th4, &regular);
-        }
+    if (!regular) {                                                        // its rank test fails: the 24 x 24 path
+        n4 = fallback24(rb, T, ch, wk, th4, &regular, &kk, tally ? -1 : failed16);
     }
     if (g_stage < 2) return wk.n;
     if (g_stage < 3) return n4;
-    double cand[MAXSOL * 6]; int nc = 0; bool cont = false;
+    double cand[MAXC * 6]; int nc = 0; bool cont = false;
     for (int i = 0; i < n4; i++) {
         double t3[MAXSOL + 1], t5[MAXSOL + 1]; bool sure = false; int k = g_fast ? fast_linear(wk, th4[i], t3, t5, &sure) : 0;
         if (!sure) k += roots_q3q5(rb, wk, th4[i], t3 + k, t5 + k, &cont);
@@ -697,54 +774,148 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info) {
         for (int j = 0; j < k; j++) nc = complete(ch, wk.W, t3[j], th4[i], t5[j], cand, nc, &cont);
     }
     if (g_stage < 5) return nc;
-    int ns = 0;
+    int ns = 0; double rs[32];                                             // pose residual of each solution kept so far
     for (int i = 0; i < nc; i++) {
         double q[6];
         for (int j = 0; j < 6; j++) q[(kk + j) % 6] = cand[i * 6 + j];     // back to the original numbering of the joints
-        double jc = 0;
-        if (polish(rb, T, q, &jc) >= rb.tol) continue;
+        double jc = 0, res = polish(rb, T, q, &jc);
+        if (res >= rb.tol) continue;                                           // not converged on the target: no solution
         if (jc > 1e14) cont = true;                                            // a solution with a singular Jacobian: the target is not regular
         for (int j = 0; j < 6; j++) q[j] = wrap(q[j]);
-        bool dup = false;
-        for (int s = 0; s < ns && !dup; s++) {
+        int same = -1;                                                         // a solution already kept that is closer than 1e-5 rad
+        for (int s = 0; s < ns && same < 0; s++) {
             double d2 = 0; for (int j = 0; j < 6; j++) { double d = wrap(q[j] - Qout[s * 6 + j]); d2 += d * d; }
-            dup = d2 < 1e-8;
+            if (d2 < 1e-10) same = s;
         }
-        if (!dup && ns < 32) { std::memcpy(Qout + ns * 6, q, 6 * sizeof(double)); ns++; }
+        if (same >= 0) { if (res < rs[same]) { std::memcpy(Qout + same * 6, q, 6 * sizeof(double)); rs[same] = res; } }   // the more accurate of the two
+        else if (ns < 32) { std::memcpy(Qout + ns * 6, q, 6 * sizeof(double)); rs[ns] = res; ns++; }
     }
-    if (info) { info[0] = (regular && !cont) ? 1 : 0; info[1] = wk.n; info[2] = n4; info[3] = nc; info[4] = wk.path; info[5] = kk; }
+    // The failure of the 16 x 16 try is counted only now, and only if the target is reported as regular.  A degenerate target
+    // (a continuum of solutions, a solution with a singular Jacobian) says nothing about the triple that was tried.
+    if (failed16 >= 0 && regular && !cont) { if (tally) tally[6 + failed16]++; else learn(rb, failed16, false); }
+    double mg[32]; int inside = ns;                                        // margin of each solution to the joint limits
+    for (int i = 0; i < ns; i++) mg[i] = 0;
+    if (rb.nlim) {
+        inside = 0;
+        for (int i = 0; i < ns; i++) {
+            double m = 1e300;
+            for (int c = 0; c < 6; c++) if (rb.lo[c] < rb.hi[c]) {
+                double& a = Qout[i * 6 + c]; a += 2 * PI * std::nearbyint((0.5 * (rb.lo[c] + rb.hi[c]) - a) / (2 * PI));   // the turn nearest to the middle of the range
+                m = std::min(m, std::min(a - rb.lo[c], rb.hi[c] - a) / (rb.hi[c] - rb.lo[c]));
+            }
+            mg[i] = m; inside += m >= 0;
+        }
+    }
+    for (int i = 1; i < ns; i++) {                                         // a fixed order: by the margin, the largest first, then by the
+        double q[6], m = mg[i]; std::memcpy(q, Qout + i * 6, sizeof q); int j = i;   // first joint angle, the second, ... (margins closer than
+        auto before = [&](int k) {                                         // 1e-12 and angles closer than 1e-9 count as equal), so that the
+            if (std::fabs(m - mg[k]) > 1e-12) return m > mg[k];            // list does not depend on the triple
+            for (int c = 0; c < 6; c++) if (std::fabs(q[c] - Qout[k * 6 + c]) > 1e-9) return q[c] < Qout[k * 6 + c];
+            return false;
+        };
+        while (j > 0 && before(j - 1)) { std::memcpy(Qout + j * 6, Qout + (j - 1) * 6, sizeof q); mg[j] = mg[j - 1]; j--; }
+        std::memcpy(Qout + j * 6, q, sizeof q); mg[j] = m;
+    }
+    if (info) { info[0] = (regular && !cont) ? 1 : 0; info[1] = wk.n; info[2] = n4; info[3] = nc; info[4] = wk.path; info[5] = kk; info[6] = inside; }
     return ns;
+}
+
+int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16 = -2, int* tally = nullptr) {
+    if (rb.unit == 1.0) return solve_meters(rb, T, Qout, info, force16, tally);
+    double Tm[16]; std::memcpy(Tm, T, sizeof Tm);                          // an arm given in millimeters: the target too
+    for (int r = 0; r < 3; r++) Tm[r * 4 + 3] *= rb.unit;
+    return solve_meters(rb, Tm, Qout, info, force16, tally);
 }
 }  // namespace
 
 API int ufcaik_robot_size() { return (int)sizeof(Robot); }
 
-API void ufcaik_init(const double* B, const double* Fs, void* robot) {
-    Robot& rb = *(Robot*)robot; std::memcpy(rb.B, B, sizeof rb.B); inv_rigid(B, rb.Bi); rb.tol = 1e-8;
-    for (int i = 0; i < 6; i++) { std::memcpy(rb.F[i], Fs + 16 * i, sizeof rb.F[i]); inv_rigid(rb.F[i], rb.Fi[i]); }
-    for (int a = 0; a < 3; a++) { rb.CG[a] = std::cos(2 * PI * a / 3); rb.SG[a] = std::sin(2 * PI * a / 3); rb.D3[a] = 1.0 / 3; rb.D3[3 + a] = 2 * rb.CG[a] / 3; rb.D3[6 + a] = 2 * rb.SG[a] / 3; }
-    unsigned long long st = 88172645463325252ULL;                             // xorshift: generic fixed matrices
-    auto rnd = [&]() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (double)(st >> 11) / 9007199254740992.0 * 2 - 1; };
-    for (double& x : rb.G) x = rnd();
-    for (double& x : rb.G3) x = rnd();
-    for (double& x : rb.G8) x = rnd();
+namespace {
+// the links of the robot and everything that follows from them alone
+void set_links(Robot& rb, const double* B, const double* Fs) {
+    std::memcpy(rb.B, B, sizeof rb.B);
+    rb.tol = 1e-12;                                                            // a candidate is a solution only when the polish has converged
+    double size = 0;                                                           // sum of the lengths of the six link offsets
+    for (int i = 0; i < 6; i++) { const double* t = Fs + 16 * i; size += std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]); }
+    rb.unit = size > 50 ? 1e-3 : 1.0;                                          // no arm is 50 m long: the lengths are in millimeters
+    for (int r = 0; r < 3; r++) rb.B[r * 4 + 3] *= rb.unit;
+    inv_rigid(rb.B, rb.Bi);
+    for (int i = 0; i < 6; i++) {
+        std::memcpy(rb.F[i], Fs + 16 * i, sizeof rb.F[i]);
+        for (int r = 0; r < 3; r++) rb.F[i][r * 4 + 3] *= rb.unit;
+        inv_rigid(rb.F[i], rb.Fi[i]);
+    }
     Chain ch; double I4[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     for (int k = 0; k < 6; k++) {                                              // left sides that do not depend on the target
         make_chain(rb, k, I4, ch);
         if (constA(k)) left_A(rb, ch.G, rb.Lk[k][0]);
         if (constB(k)) left_B(rb, ch.Gi, rb.Lk[k][1]);
     }
-    // kept triples whose 16 x 16 pencil is regular on three random targets, in the order of KORDER
-    double Ts[3][16]; rb.nk = 0;
-    for (int t = 0; t < 3; t++) {
-        double M[16], tmp[16]; std::memcpy(M, rb.B, sizeof M);
-        for (int j = 0; j < 6; j++) { double a = PI * rnd(); rz_left(std::cos(a), std::sin(a), rb.F[j], tmp); mul44(M, tmp, M); }
-        std::memcpy(Ts[t], M, sizeof M);
+}
+
+// The first counts, from three random targets of the arm itself: the triple that a solve would try is tried on them until it has
+// three counted tries (a triple that fails twice gives way to the next one on the way).  Afterwards the choice of a solve
+// rests on at least three tries, and it does not depend on the targets of the caller.  Does nothing if that is the case already.
+// The targets are solved completely, so a failure is counted as in any solve: only if the target is reported as regular.  On
+// an arm whose targets are all degenerate nothing is counted, and the three targets are tried once.
+void settle(const Robot& rb) {
+    unsigned long long st = 0x9E3779B97F4A7C15ULL;
+    auto rnd = [&]() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (double)(st >> 11) / 9007199254740992.0 * 2 - 1; };
+    double Ts[3][16]; bool made = false; int skipped[6] = {0, 0, 0, 0, 0, 0};  // tries of a triple that were not counted
+    for (int it = 0; it < 18; it++) {
+        const int k = first_set(rb); if (k < 0) return;
+        const int n = rb.np[k].load(std::memory_order_relaxed) + rb.nf[k].load(std::memory_order_relaxed); if (n >= 3) return;
+        const int at = n + skipped[k]; if (at >= 3) return;                    // the three targets are used up for this triple
+        if (!made) {
+            for (int t = 0; t < 3; t++) {
+                double M[16], tmp[16]; std::memcpy(M, rb.B, sizeof M);
+                for (int j = 0; j < 6; j++) { double a = PI * rnd(); rz_left(std::cos(a), std::sin(a), rb.F[j], tmp); mul44(M, tmp, M); }
+                std::memcpy(Ts[t], M, sizeof M);
+            }
+            made = true;
+        }
+        double Q[32 * 6]; solve_meters(rb, Ts[at], Q, nullptr, k);            // tries triple k and counts as any solve does
+        if (rb.np[k].load(std::memory_order_relaxed) + rb.nf[k].load(std::memory_order_relaxed) == n) skipped[k]++;
     }
-    for (int i = 0; i < 6; i++) {
-        int k = KORDER[i]; bool all = true;
-        for (int t = 0; t < 3 && all; t++) { Work wk; double th[24]; bool reg; make_chain(rb, k, Ts[t], ch); equations(rb, ch, wk); roots_q4_16(rb, wk, th, &reg); all = reg; }
-        if (all) rb.ks[rb.nk++] = k;
+}
+}  // namespace
+
+API void ufcaik_init(const double* B, const double* Fs, void* robot) {
+    Robot& rb = *new (robot) Robot;
+    for (int a = 0; a < 3; a++) { rb.CG[a] = std::cos(2 * PI * a / 3); rb.SG[a] = std::sin(2 * PI * a / 3); rb.D3[a] = 1.0 / 3; rb.D3[3 + a] = 2 * rb.CG[a] / 3; rb.D3[6 + a] = 2 * rb.SG[a] / 3; }
+    unsigned long long st = 88172645463325252ULL;                             // xorshift: generic fixed matrices
+    auto rnd = [&]() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (double)(st >> 11) / 9007199254740992.0 * 2 - 1; };
+    for (double& x : rb.G) x = rnd();
+    for (double& x : rb.G3) x = rnd();
+    for (double& x : rb.G8) x = rnd();
+    for (int k = 0; k < 6; k++) { rb.np[k].store(0, std::memory_order_relaxed); rb.nf[k].store(0, std::memory_order_relaxed); }   // nothing is known yet
+    for (int c = 0; c < 6; c++) rb.lo[c] = rb.hi[c] = 0;                       // no joint limits
+    rb.nlim = 0;
+    rb.stale.store(0, std::memory_order_relaxed);
+    set_links(rb, B, Fs);
+}
+
+// New links for a robot that was initialized: the counts of the six kept triples are kept.  For a family of arms that differ
+// in the shape of a link only (one joint of a longer chain held at different angles), each of which is solved once.
+API void ufcaik_relink(const double* B, const double* Fs, void* robot) { set_links(*(Robot*)robot, B, Fs); }
+
+API void ufcaik_settle(const void* robot) { settle(*(const Robot*)robot); }
+
+// Joint limits [rad], six lower and six upper ones; a joint with lo[c] >= hi[c] has none.  They change the form and the order of
+// the returned solutions (see the head of this file), never their number.  ufcaik_relink keeps them.
+API void ufcaik_set_limits(void* robot, const double* lo, const double* hi) {
+    Robot& rb = *(Robot*)robot; rb.nlim = 0;
+    for (int c = 0; c < 6; c++) { rb.lo[c] = lo[c]; rb.hi[c] = hi[c]; rb.nlim += lo[c] < hi[c]; }
+}
+// The margin of each of n joint vectors Q (n x 6, as ufcaik_solve returns them): the distance of an angle from its nearer limit,
+// as a share of the range, for the joint where this is smallest.  Positive inside the limits, negative outside; infinite if the
+// robot has no joint limits.
+API void ufcaik_margins(const void* robot, const double* Q, int n, double* margin) {
+    const Robot& rb = *(const Robot*)robot;
+    for (int i = 0; i < n; i++) {
+        double m = INFINITY;
+        for (int c = 0; c < 6; c++) if (rb.lo[c] < rb.hi[c]) m = std::min(m, std::min(Q[i * 6 + c] - rb.lo[c], rb.hi[c] - Q[i * 6 + c]) / (rb.hi[c] - rb.lo[c]));
+        margin[i] = m;
     }
 }
 
@@ -762,12 +933,22 @@ API double ufcaik_bench(const void* robot, const double* Ts, int n, int reps, lo
 // n targets on nthreads threads: Q[i*32*6 ...] and cnt[i] per target; returns the seconds spent
 API double ufcaik_solve_batch(const void* robot, const double* Ts, int n, double* Q, int* cnt, int nthreads) {
     const Robot& rb = *(const Robot*)robot; auto t0 = std::chrono::steady_clock::now();
-    auto work = [&](int a, int b) { for (int i = a; i < b; i++) cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr); };
-    if (nthreads <= 1) work(0, n);
+    // The first targets are solved one after the other and are learned from.  The triple that the counts then name is tried for
+    // all the others; the threads only count, and their counts are added to those of the robot when all have finished.  The
+    // result therefore does not depend on the number of threads or on their timing.
+    const int n0 = std::min(n, 64); for (int i = 0; i < n0; i++) cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr);
+    const int k = first_set(rb), m = n - n0, nt = std::max(1, nthreads); std::vector<int> tally((size_t)nt * 12, 0);
+    auto work = [&](int t, int a, int b) { for (int i = a; i < b; i++) cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr, k, &tally[(size_t)t * 12]); };
+    if (nt == 1) work(0, n0, n);
     else {
         std::vector<std::thread> th;
-        for (int t = 0; t < nthreads; t++) th.emplace_back(work, (int)((long long)n * t / nthreads), (int)((long long)n * (t + 1) / nthreads));
+        for (int t = 0; t < nt; t++) th.emplace_back(work, t, n0 + (int)((long long)m * t / nt), n0 + (int)((long long)m * (t + 1) / nt));
         for (auto& x : th) x.join();
+    }
+    for (int j = 0; j < 6; j++) {
+        int a = rb.np[j].load(), b = rb.nf[j].load(); for (int t = 0; t < nt; t++) { a += tally[(size_t)t * 12 + j]; b += tally[(size_t)t * 12 + 6 + j]; }
+        while (a + b >= 64) { a /= 2; b /= 2; }
+        rb.np[j].store(a); rb.nf[j].store(b);
     }
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -776,7 +957,15 @@ API void ufcaik_set_stage(int s) { g_stage = s; }
 API void ufcaik_set_fast(int f) { g_fast = f; }
 API void ufcaik_set_path(int p) { g_path = p; }
 API void ufcaik_set_kept(int k) { g_kept = k; }
-API int ufcaik_triples(const void* robot, int* ks) { const Robot& rb = *(const Robot*)robot; for (int i = 0; i < rb.nk; i++) ks[i] = rb.ks[i]; return rb.nk; }
+// the kept triples that qualify at present, in the order in which they would be tried (the first one is tried by the next
+// solve); if none qualifies, the one that is tried all the same, if any.  counts: passes [k] and failures [6 + k] of each triple.
+API int ufcaik_triples(const void* robot, int* ks) {
+    const Robot& rb = *(const Robot*)robot; int n = 0;
+    for (int i = 0; i < 6; i++) if (qualifies(rb, KORDER[i])) ks[n++] = KORDER[i];
+    if (n == 0) { const int k = first_set(rb); if (k >= 0) ks[n++] = k; }
+    return n;
+}
+API void ufcaik_counts(const void* robot, int* c) { const Robot& rb = *(const Robot*)robot; for (int k = 0; k < 6; k++) { c[k] = rb.np[k].load(); c[6 + k] = rb.nf[k].load(); } }
 
 API int ufcaik_eigvals(const double* A, int n, double* wr, double* wi) {         // for testing the eigenvalue routine
     double a[576]; std::memcpy(a, A, sizeof(double) * n * n); balanc(a, n); elmhes(a, n); return hqr(a, n, wr, wi) ? 1 : 0;
