@@ -1,15 +1,32 @@
 # ufca_ik_kinematics_plugin
 
+**A replacement for IKFast in MoveIt 2 that needs no code generation.** Build the package, change one line in
+`kinematics.yaml`, and MoveIt gets all inverse kinematics solutions of a six-axis arm in about 35 µs per pose. There
+is no OpenRAVE, no old version of SymPy, no generated C++ file per robot, and no new file when the robot or its tool
+changes.
+
+```yaml
+arm:
+  kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin    # instead of <robot>_ikfast_plugin/IKFastKinematicsPlugin
+```
+
+What this plugin does that IKFast does not:
+
+- **Any six-axis geometry.** IKFast needs an arm that admits a closed form. This plugin returns all solutions of a
+  6R arm of any geometry. The arm does not need a spherical wrist, parallel axes, or intersecting axes.
+- **Seven-axis arms without regeneration.** IKFast generates one solver per choice of the free joint. This plugin
+  reads the joint to hold from the parameter `redundant_joint`, so a change is one line.
+- **The robot model is read when MoveIt starts.** The plugin takes the kinematic chain of the planning group from the
+  URDF, which took less than one millisecond in the tests. A change of the URDF, such as a new tool frame, needs no
+  further step.
+
+## What the package is
+
 This package is a MoveIt 2 kinematics plugin for robot arms with six revolute joints, and for seven-axis arms with
 one joint held. It wraps the solver of the paper "Unified, fast, and complete algebraic inverse kinematics for 6R
-manipulators" by Weiwei Wan and Kensuke Harada. The solver returns all inverse kinematics solutions of a 6R arm of
-any geometry. The arm does not need a spherical wrist, parallel axes, or intersecting axes. The source of the solver
-is the repository [ufca_ik](https://github.com/wanweiwei07/ufca_ik), and `ufca_ik` is only the name of the
-repository and of the packages. This package contains version 0.2.2 of the solver.
-
-Nothing is generated per robot. The plugin reads the kinematic chain of the planning group from the robot model
-when MoveIt starts, which took less than one millisecond in the tests. This is the difference to the IKFast plugin,
-which needs a generated solver for every robot and every choice of the free joint.
+manipulators" by Weiwei Wan and Kensuke Harada. The source of the solver is the repository
+[ufca_ik](https://github.com/wanweiwei07/ufca_ik), and `ufca_ik` is only the name of the repository and of the
+packages. This package contains version 0.2.2 of the solver.
 
 The workflow of this repository builds the plugin and runs its tests on ROS 2 Humble, Jazzy and Kilted. The numbers
 in this document were measured on Kilted (Ubuntu 24.04, MoveIt 2.14.1).
