@@ -210,6 +210,7 @@ UfcaIKKinematicsPlugin::UfcaIKKinematicsPlugin()
   , search_discretization_(DEFAULT_SEARCH_DISCRETIZATION)
   , return_all_turns_(true)
   , seed_continuation_(true)
+  , include_near_singular_(false)
   , instance_id_(0)
 {
   supported_methods_.push_back(kinematics::DiscretizationMethods::NO_DISCRETIZATION);
@@ -392,6 +393,7 @@ bool UfcaIKKinematicsPlugin::initialize(const rclcpp::Node::SharedPtr& node,
 
   // ---- parameters (generate_parameter_library, the mechanism of the kinematics plugins of this MoveIt version)
   std::string redundant_joint;
+  bool include_near_singular = false;
   return_all_turns_ = true;
   seed_continuation_ = true;
   if (node)
@@ -401,6 +403,7 @@ bool UfcaIKKinematicsPlugin::initialize(const rclcpp::Node::SharedPtr& node,
       ufca_ik_kinematics::ParamListener listener(node, "robot_description_kinematics." + group_name);
       const ufca_ik_kinematics::Params params = listener.get_params();
       redundant_joint = params.redundant_joint;
+      include_near_singular = params.include_near_singular;
       return_all_turns_ = params.return_all_turns;
       seed_continuation_ = params.seed_continuation;
     }
@@ -477,15 +480,20 @@ bool UfcaIKKinematicsPlugin::initialize(const rclcpp::Node::SharedPtr& node,
     // joints that the first queries try does not depend on these queries or on the timing of the threads.
     robot6_.assign(robotBufferSize(), 0.0);
     ufcaik_init(B, Fs, robot6_.data());
+    if (!ufcaik_is_valid(robot6_.data()))
+      return false;
     ufcaik_settle(robot6_.data());
   }
-  else
-    prepareHeldTemplate(held);
+  else if (!prepareHeldTemplate(held))
+    return false;
   instance_id_ = next_instance_id.fetch_add(1);
   initialized_ = true;
 
   std::vector<std::vector<double>> sols;
+  // The conversion self-test checks the generating vector even if it would be filtered from a query.
+  include_near_singular_ = true;
   solveAllNoLimits(by_chain, held_angle, sols);
+  include_near_singular_ = include_near_singular;
   bool found = false;
   for (const std::vector<double>& s : sols)
   {
@@ -525,16 +533,17 @@ bool UfcaIKKinematicsPlugin::setRedundantJoints(const std::vector<unsigned int>&
     RCLCPP_ERROR(logger(), "setRedundantJoints: a seven-axis group needs exactly one redundant joint, index 0 to 6");
     return false;
   }
+  if (!prepareHeldTemplate(static_cast<int>(redundant_joint_indices[0])))
+    return false;
   const double step = discretization(heldIndex());  // keep the step that is in use
   redundant_joint_indices_ = redundant_joint_indices;
   redundant_joint_discretization_.clear();
   redundant_joint_discretization_[static_cast<int>(redundant_joint_indices[0])] = step;
-  prepareHeldTemplate(static_cast<int>(redundant_joint_indices[0]));
   instance_id_ = next_instance_id.fetch_add(1);  // the buffers that the threads prepared before are not used again
   return true;
 }
 
-void UfcaIKKinematicsPlugin::prepareHeldTemplate(int held)
+bool UfcaIKKinematicsPlugin::prepareHeldTemplate(int held)
 {
   // The solver for an angle of the held joint that has no special value, with its first counts (ufcaik_settle): they
   // say which set of retained joints passes its test for this arm.  The buffer of each thread starts with these
@@ -545,10 +554,14 @@ void UfcaIKKinematicsPlugin::prepareHeldTemplate(int held)
   const double angle = j.bounded ? j.lower + 0.3819660113 * (j.upper - j.lower) : 0.7390851332;
   double B[16], Fs[96];
   solverModel(held, angle, B, Fs);
-  robot7_.assign(robotBufferSize(), 0.0);
-  ufcaik_init(B, Fs, robot7_.data());
-  ufcaik_settle(robot7_.data());
+  std::vector<double> candidate(robotBufferSize());
+  ufcaik_init(B, Fs, candidate.data());
+  if (!ufcaik_is_valid(candidate.data()))
+    return false;
+  ufcaik_settle(candidate.data());
+  robot7_.swap(candidate);
   robot7_held_ = held;
+  return true;
 }
 
 const std::vector<std::string>& UfcaIKKinematicsPlugin::getJointNames() const
@@ -652,11 +665,19 @@ void UfcaIKKinematicsPlugin::solveHeld(const Eigen::Isometry3d& target, int held
       }
       robot = prepared.buffer.data();
     }
+    if (!ufcaik_is_valid(robot))
+    {
+      if (regular)
+        *regular = false;
+      return;
+    }
   }
   double T[16], Q[UFCAIK_MAX_SOLUTIONS * 6];
   int info[UFCAIK_INFO_SIZE] = { 0 };
   toRowMajor(target, T);
-  const int n = ufcaik_solve(robot, T, Q, info);
+  // A singular six-joint subchain can be part of a regular seven-axis configuration.
+  const bool include_near = held >= 0 || include_near_singular_;
+  const int n = ufcaik_solve_ex(robot, T, Q, info, include_near, nullptr, nullptr);
   if (regular)
     *regular = info[0] != 0;
   const std::size_t dim = joints_.size();
@@ -697,7 +718,7 @@ void UfcaIKKinematicsPlugin::solveHeld(const Eigen::Isometry3d& target, int held
           worst = std::max(worst, std::fabs(wrapToPi(s[j] - q[j])));
         is_new = is_new && worst > 1e-6;
       }
-      if (is_new)
+      if (is_new && (include_near || !ufcaik_near_singular(robot, q.data(), 1, nullptr)))
         out.push_back(std::move(q));
     }
   }
@@ -921,18 +942,24 @@ void UfcaIKKinematicsPlugin::makeCandidates(const std::vector<std::vector<double
       c.q.resize(dim);
       double d2 = 0.0;
       bool consistent = true;
+      bool clamped = false;
       for (std::size_t j = 0; j < dim; ++j)
       {
         double v = base[j] + TWO_PI * static_cast<double>(k[j]);
         if (joints_[j].bounded)
+        {
+          clamped = clamped || v < joints_[j].lower || v > joints_[j].upper;
           v = std::min(std::max(v, joints_[j].lower), joints_[j].upper);  // at most LIMIT_TOLERANCE
+        }
         c.q[j] = v;
         const double d = jointDistance(j, v, seed[j]);
         d2 += d * d;
         if (!consistency_limits.empty() && d > consistency_limits[j])
           consistent = false;
       }
-      if (consistent)
+      // A full turn preserves the Jacobian. Snapping an angle to a limit can change it.
+      if (consistent && (!clamped || dim != 6 || include_near_singular_ ||
+                         !ufcaik_near_singular(robot6_.data(), c.q.data(), 1, nullptr)))
       {
         c.dist = std::sqrt(d2);
         out.push_back(std::move(c));

@@ -1,7 +1,8 @@
 # ufca_ik_kinematics_plugin
 
 **A replacement for IKFast in MoveIt 2 that needs no code generation.** Build the package, change one line in
-`kinematics.yaml`, and MoveIt gets all inverse kinematics solutions of a six-axis arm in about 35 µs per pose. There
+`kinematics.yaml`, and MoveIt can solve a six-axis arm in 12 to 23 µs per pose. The plugin excludes near-singular
+six-axis solutions by default. Set `include_near_singular: true` to keep them. There
 is no OpenRAVE, no old version of SymPy, no generated C++ file per robot, and no new file when the robot or its tool
 changes.
 
@@ -12,8 +13,8 @@ arm:
 
 What this plugin does that IKFast does not:
 
-- **Any six-axis geometry.** IKFast needs an arm that admits a closed form. This plugin returns all solutions of a
-  6R arm of any geometry. The arm does not need a spherical wrist, parallel axes, or intersecting axes.
+- **Any six-axis geometry.** IKFast needs an arm that admits a closed form. This plugin solves a 6R arm of any
+  geometry. The arm does not need a spherical wrist, parallel axes, or intersecting axes.
 - **Seven-axis arms without regeneration.** IKFast generates one solver per choice of the free joint. This plugin
   reads the joint to hold from the parameter `redundant_joint`, so a change is one line.
 - **The robot model is read when MoveIt starts.** The plugin takes the kinematic chain of the planning group from the
@@ -26,7 +27,7 @@ This package is a MoveIt 2 kinematics plugin for robot arms with six revolute jo
 one joint held. It wraps the solver of the paper "Unified, fast, and complete algebraic inverse kinematics for 6R
 manipulators" by Weiwei Wan and Kensuke Harada. The source of the solver is the repository
 [ufca_ik](https://github.com/wanweiwei07/ufca_ik), and `ufca_ik` is only the name of the repository and of the
-packages. This package contains version 0.2.2 of the solver.
+packages. This package contains version 0.6.0 of the solver.
 
 The workflow of this repository builds the plugin and runs its tests on ROS 2 Humble, Jazzy and Kilted. The numbers
 in this document were measured on Kilted (Ubuntu 24.04, MoveIt 2.14.1).
@@ -52,9 +53,10 @@ If no build type is given, the package builds itself as `Release`, because the s
 The CMake option `-DUFCA_IK_MARCH_NATIVE=ON` compiles the solver with `-march=native`. The library then runs only
 on the kind of processor on which it was built.
 
-The solver itself is the single file `third_party/ufca_ik/ufca_ik.cpp`. It is an unmodified copy of
-`ufca_ik/cpp/ufca_ik.cpp` of the repository, it needs only the C++ standard library, and it is compiled into the
-plugin library. Its functions are not exported by the library.
+The solver itself is the file `third_party/ufca_ik/ufca_ik.cpp` with its two header files `dq_cases.h` and
+`dq_dixon_table.h`. They are unmodified copies of the files of `ufca_ik/cpp/` of the repository. The solver needs
+only the C++ standard library, and it is compiled into the plugin library. Its functions are not exported by the
+library.
 
 ## Use
 
@@ -76,7 +78,8 @@ a flange or a tool frame.
 
 KDL is the default kinematics plugin of MoveIt. It is a numerical solver that iterates from the seed and returns one
 solution. The table compares the two plugins through the same MoveIt call, `RobotState::setFromIK`, on 300 random
-reachable poses with random seeds. A timeout of 5 ms is common in MoveIt configurations.
+reachable poses with random seeds. The six-axis benchmarks include near-singular solutions. A timeout of 5 ms is
+common in MoveIt configurations.
 
 | Arm | Timeout | This plugin, poses solved | This plugin, median time | KDL, poses solved | KDL, median time |
 | --- | --- | --- | --- | --- | --- |
@@ -89,7 +92,10 @@ reachable poses with random seeds. A timeout of 5 ms is common in MoveIt configu
 
 The plugin solves every pose, and its median time is 8 to 18 times shorter. Its slowest query took 0.9 ms, and the
 slowest query of KDL took 54 ms. With the timeout of 5 ms, KDL finds no solution for about one pose in ten. The
-plugin also returns all solutions of a pose with the multi-solution call, which a numerical solver cannot do.
+plugin also returns multiple solutions of a pose with the multi-solution call.
+
+The times of the plugin in the table were measured with version 0.2 of the solver. With version 0.6.0 the median time of
+a single call of the plugin is 23 µs for the CRX-5iA, 13 µs for the UR3e, and 23 µs for the Franka Research 3.
 
 The Cartesian interpolator of MoveIt was run on 100 straight paths of 5 cm from random states. The plugin completed
 72 paths on the CRX-5iA, 64 on the UR3e and 83 on the Franka Research 3. KDL completed 72, 60 and 85. A path can end
@@ -106,11 +112,12 @@ The standard MoveIt settings of the group apply.
   it.
 - `kinematics_solver_timeout` is the time in seconds that one search may take.
 
-The plugin has three parameters of its own. They are written next to `kinematics_solver` in `kinematics.yaml`, and
+The plugin has four parameters of its own. They are written next to `kinematics_solver` in `kinematics.yaml`, and
 they are read once when the plugin starts.
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `include_near_singular` | bool | `false` | Six-axis groups only. Set to `true` to retain near-singular configurations, including those refined from the seed. |
 | `redundant_joint` | string | `""` | Seven-axis groups only. The name of the joint that is held while the other six joints are solved. The empty string selects the third joint of the chain, counted from the base. |
 | `seed_continuation` | bool | `true` | Seven-axis groups, `searchPositionIK` only. If `true`, a search first follows the seed with all seven joints, so that the redundant joint moves smoothly along a path. If `false`, the redundant joint keeps its seed angle as long as a solution exists there. See "Seven-axis arms" below. |
 | `return_all_turns` | bool | `true` | Multi-solution `getPositionIK` only. If the limits of a joint span more than one full turn, `true` returns every equivalent angle `q + 2 pi k` inside the limits as a separate solution, and `false` returns only the equivalent closest to the seed. |
@@ -124,8 +131,8 @@ it is returned. The tolerance is 1e-6 m and 1e-6 rad, and the errors measured in
 **Distance to the seed.** The distance between a solution and the seed is the Euclidean distance of the joint
 vectors. For a continuous joint the difference is measured around the circle.
 
-**`getPositionIK` with one solution.** The plugin computes all solutions, applies the joint limits, and returns the
-solution closest to the seed. It returns `NO_IK_SOLUTION` if no solution is inside the limits. For a seven-axis
+**`getPositionIK` with one solution.** The plugin applies the singularity filter and joint limits and returns the
+remaining solution closest to the seed. It returns `NO_IK_SOLUTION` if there are no candidates left. For a seven-axis
 group the redundant joint stays at its seed value in this call, and nothing is searched.
 
 **`searchPositionIK`, all overloads.** The candidates are tried in order of distance to the seed. Without a
@@ -135,8 +142,8 @@ seven-axis group the search is described under "Seven-axis arms". The first cand
 the timeout is zero. The error code is `TIMED_OUT` if the timeout stopped the search, and `NO_IK_SOLUTION` if all
 candidates were tried. The option `lock_redundant_joints` keeps the redundant joint at its seed value.
 
-**`getPositionIK` with several solutions.** The call takes exactly one pose and returns all solutions inside the
-joint limits, sorted by distance to the seed. For a six-axis group the discretization method has no effect. For a
+**`getPositionIK` with several solutions.** The call takes exactly one pose and returns all retained solutions inside
+the joint limits, sorted by distance to the seed. For a six-axis group the discretization method has no effect. For a
 seven-axis group it selects the values of the redundant joint.
 
 | Method | Values of the redundant joint |
@@ -156,14 +163,17 @@ six-axis problems and takes 2 to 4 ms.
 
 Two methods are added to the MoveIt interface for users who link the library directly. `solveAllNoLimits` returns
 the solutions exactly as the solver gives them, with angles in [-pi, pi), ordered by the joint angles, and without
-joint limits. Its last argument selects a solver without counts (see "Seven-axis arms"), which is used in the tests.
+joint limits. It respects `include_near_singular` on six-axis groups. Its `regular` output describes the target
+before filtering. Its last argument selects a solver without counts (see "Seven-axis arms"), which is used in the tests.
 `forwardKinematics` returns the pose of the tip frame.
 
 ## Seven-axis arms
 
 A seven-axis arm has one joint more than the pose determines. The plugin holds one joint, the redundant joint, at a
 fixed angle. The other six joints then form a 6R arm, and the solver returns all their solutions. Any of the seven
-joints can be the redundant joint.
+joints can be the redundant joint. A near-singular six-joint subchain can belong to a regular seven-axis
+configuration. Seven-axis groups therefore always keep the subchain solutions, even with
+`lock_redundant_joints` enabled. The plugin does not apply a full seven-axis singularity test.
 
 The redundant joint is chosen in this order.
 
@@ -186,7 +196,7 @@ with these counts and keeps its own counts while the angle changes. A query stil
 and goes on to the fallback of the solver when the test fails, so the counts affect the time and not the solutions. In the tests, 5,082 targets on five arms gave the
 same 31,542 solutions with the counts of the thread and with a solver that had no counts. Every joint was used as
 the redundant joint, and its angle included the special values 0, 90 degrees, 180 degrees, and the joint limits. A
-single query of a seven-axis arm takes 37 to 43 microseconds.
+single query of a seven-axis arm takes 14 to 25 microseconds.
 
 ### How a search proceeds
 
@@ -233,12 +243,26 @@ used if MoveIt has applied them.
 
 ## Singular configurations
 
+For a six-axis group the plugin checks each solution separately. It excludes a configuration when the smallest
+singular value of its 6 × 6 spatial Jacobian is at most 0.001. Each column is `[origin × axis, axis]`, with
+joint origins in meters and unit axes expressed in the group's base frame. This threshold depends on the frame
+and length units. Other branches at the same pose remain available. If every branch is filtered out, the query can
+return no solution even for a reachable pose.
+
+To include these configurations, set the option on the planning group in `kinematics.yaml`.
+
+```yaml
+arm:
+  kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin
+  include_near_singular: true
+```
+
 At a singular configuration the solutions of a pose can form a continuum. An example is a spherical wrist with its
 middle joint at zero, where only the sum of the two outer wrist angles is determined. The solver returns single
-members of such a continuum, or no solution at all, and it reports the target as degenerate. In this case the plugin
-adds one more solution. It refines the seed towards the target with a local numerical iteration and keeps the result
-if it reproduces the pose. A seed at or near the singular configuration therefore gets the solution next to it. A
-seed far from it gets one of the members that the solver returns, if there is one. The set of solutions of a
+members of such a continuum, or no solution at all, and it reports the target as degenerate. For a query with a
+seed the plugin also refines that seed towards the target. The result must reproduce the pose and pass the same
+filter as the other solutions. Enabling `include_near_singular` lets a six-axis arm return a member of the
+continuum close to the seed when this refinement succeeds. The set of solutions of a
 degenerate target is not complete, and which members the solver returns can depend on its counts, that is, on the
 earlier queries.
 

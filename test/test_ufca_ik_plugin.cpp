@@ -38,6 +38,13 @@ rclcpp::Node::SharedPtr makeNode(const std::string& name, const std::vector<rclc
   return std::make_shared<rclcpp::Node>(name, options);
 }
 
+// Tests that require the generating configuration even if it is near singular.
+rclcpp::Node::SharedPtr allBranchesNode()
+{
+  return makeNode("ufca_ik_all_branches",
+                  { rclcpp::Parameter("robot_description_kinematics.arm.include_near_singular", true) });
+}
+
 double secondsSince(const std::chrono::steady_clock::time_point& t0)
 {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -140,7 +147,7 @@ TEST_P(RobotSweep, SingleMultiSeedTiming)
   ASSERT_TRUE(r.model) << "the URDF file does not parse";
   ASSERT_TRUE(r.jmg);
   UfcaIKKinematicsPlugin plugin;
-  ASSERT_TRUE(initPlugin(plugin, r));
+  ASSERT_TRUE(initPlugin(plugin, r, r.lower.size() == 6 ? allBranchesNode() : g_node));
   ASSERT_EQ(plugin.getJointNames(), r.jmg->getActiveJointModelNames());
   const std::size_t dim = plugin.getDimension();
   std::vector<unsigned int> redundant;
@@ -683,7 +690,7 @@ TEST(Search, ConsistencyLimitsAndCallbackOrder)
     const TestRobot r = loadRobotFile(ROBOTS_DIR + "/" + name + ".urdf");
     ASSERT_TRUE(r.model);
     UfcaIKKinematicsPlugin plugin;
-    ASSERT_TRUE(initPlugin(plugin, r));
+    ASSERT_TRUE(initPlugin(plugin, r, allBranchesNode()));
     const kinematics::KinematicsBase& base = plugin;
     std::mt19937_64 rng(11);
     std::uniform_real_distribution<double> small(-0.04, 0.04);
@@ -794,9 +801,10 @@ TEST(Turns, ReturnAllTurns)
   const TestRobot r = loadRobotFile(ROBOTS_DIR + "/ur3e.urdf");  // every joint -2 pi .. 2 pi
   ASSERT_TRUE(r.model);
   UfcaIKKinematicsPlugin all_turns, one_turn;
-  ASSERT_TRUE(initPlugin(all_turns, r));
+  ASSERT_TRUE(initPlugin(all_turns, r, allBranchesNode()));
   const auto node = makeNode("ufca_ik_test_param_turns",
-                             { rclcpp::Parameter("robot_description_kinematics.arm.return_all_turns", false) });
+                             { rclcpp::Parameter("robot_description_kinematics.arm.return_all_turns", false),
+                               rclcpp::Parameter("robot_description_kinematics.arm.include_near_singular", true) });
   ASSERT_TRUE(initPlugin(one_turn, r, node));
   std::mt19937_64 rng(42);
   int errors = 0;
@@ -858,7 +866,7 @@ TEST(ChainExtraction, SyntheticUrdf)
     const TestRobot r = syntheticRobot("rrcrrc", 2, c.base, c.tip);
     ASSERT_TRUE(r.model);
     UfcaIKKinematicsPlugin plugin;
-    ASSERT_TRUE(initPlugin(plugin, r)) << c.base << " -> " << c.tip;
+    ASSERT_TRUE(initPlugin(plugin, r, allBranchesNode())) << c.base << " -> " << c.tip;
     EXPECT_EQ(plugin.getJointNames(), (std::vector<std::string>{ "j1", "j2", "j3", "j4", "j5", "j6" }));
     std::vector<std::string> links = { "l1", "l2", "l3", "f3", "l4", "l5", "l6", "flange", "tcp" };
     if (c.base == "world_link")
@@ -930,6 +938,25 @@ TEST(ChainExtraction, SyntheticUrdf)
 }
 
 // ------------------------------------------------------------------------------------------------ rejected groups
+TEST(Rejected, ExcessiveLinkOffsets)
+{
+  for (const auto* types : { "rrrrrr", "rrrrrrr" })
+  {
+    std::string urdf = syntheticUrdf(types);
+    const std::string offset = "0.01 0.02 0.1";
+    const auto pos = urdf.find(offset);
+    ASSERT_NE(pos, std::string::npos);
+    urdf.replace(pos, offset.size(), "10 20 100");
+    const TestRobot r = makeRobot(urdf, chainSrdf("synthetic", "base", "tcp"), "base", "tcp");
+    ASSERT_TRUE(r.model);
+    UfcaIKKinematicsPlugin plugin;
+    EXPECT_FALSE(initPlugin(plugin, r));
+    std::vector<double> sol;
+    ErrorCodes ec;
+    EXPECT_FALSE(plugin.getPositionIK(geometry_msgs::msg::Pose(), std::vector<double>(r.jmg->getVariableCount(), 0.0), sol, ec));
+  }
+}
+
 TEST(Rejected, UnsupportedGroups)
 {
   std::string why;
@@ -1043,6 +1070,92 @@ TEST(Rejected, BadQueries)
 }
 
 // ------------------------------------------------------------------------------------------------ singular targets
+TEST(SingularTargets, SixAxisFilterKeepsOtherBranches)
+{
+  const TestRobot r = namedRobot("rs007l");
+  ASSERT_TRUE(r.model && r.jmg);
+  UfcaIKKinematicsPlugin standard, all;
+  ASSERT_TRUE(initPlugin(standard, r));
+  ASSERT_TRUE(initPlugin(all, r, allBranchesNode()));
+  // Four wrist branches have sigma_min about 3e-5. The other four have sigma_min about 0.144.
+  const std::vector<double> q{ 0.3, 0.5, -0.8, 0.7, 1e-4, 0.4 };
+  const auto target = statePose(r, q);
+  const auto pose = toPose(target);
+  std::vector<std::vector<double>> kept, full;
+  bool regular = false, full_regular = false;
+  ASSERT_TRUE(standard.solveAllNoLimits(target, 0.0, kept, &regular));
+  ASSERT_TRUE(all.solveAllNoLimits(target, 0.0, full, &full_regular));
+  ASSERT_EQ(full.size(), 8u);
+  ASSERT_EQ(kept.size(), 4u);
+  EXPECT_TRUE(regular);
+  EXPECT_EQ(regular, full_regular);
+  for (const auto& s : kept)
+    EXPECT_GT(std::fabs(s[4]), 0.1);
+
+  std::vector<double> sol;
+  ErrorCodes ec;
+  ASSERT_TRUE(standard.getPositionIK(pose, q, sol, ec));
+  EXPECT_GT(std::fabs(sol[4]), 0.1);
+  ASSERT_TRUE(all.getPositionIK(pose, q, sol, ec));
+  EXPECT_LT(jointDifference(r, sol, q), MATCH_TOL);
+  kinematics::KinematicsResult result;
+  ASSERT_TRUE(standard.getPositionIK(std::vector<geometry_msgs::msg::Pose>{ pose }, q, kept, result,
+                                     kinematics::KinematicsQueryOptions()));
+  for (const auto& s : kept)
+    EXPECT_GT(std::fabs(s[4]), 0.1);
+
+  // At exactly zero wrist angle the independent refinement from the seed must obey the same policy.
+  const std::vector<double> singular{ 0.3, 0.5, -0.8, 0.7, 0.0, 0.4 };
+  const auto singular_pose = toPose(statePose(r, singular));
+  const std::vector<double> limits(6, 0.01);
+  EXPECT_FALSE(standard.searchPositionIK(singular_pose, singular, 0.5, limits, sol, ec));
+  EXPECT_EQ(ec.val, ErrorCodes::NO_IK_SOLUTION);
+  ASSERT_TRUE(all.searchPositionIK(singular_pose, singular, 0.5, limits, sol, ec));
+  EXPECT_LT(jointDifference(r, sol, singular), MATCH_TOL);
+}
+
+TEST(SingularTargets, SevenAxisLockedSubchain)
+{
+  const TestRobot r = namedRobot("fr3");
+  ASSERT_TRUE(r.model && r.jmg);
+  UfcaIKKinematicsPlugin plugin;
+  ASSERT_TRUE(initPlugin(plugin, r));
+  // Full spatial Jacobian sigma_min = 0.097. Removing the third column lowers it to 0.000386.
+  const std::vector<double> q{ -0.16, -0.54, -1.43, -2.38, 1.6, 2.4, 1.2 };
+  kinematics::KinematicsQueryOptions locked;
+  locked.lock_redundant_joints = true;
+  std::vector<double> sol;
+  ErrorCodes ec;
+  ASSERT_TRUE(plugin.searchPositionIK(toPose(statePose(r, q)), q, 0.5, sol, ec, locked));
+  EXPECT_LT(jointDifference(r, sol, q), MATCH_TOL);
+}
+
+TEST(SingularTargets, FilteredPoseHasNoCandidates)
+{
+  const TestRobot r = namedRobot("ur3e");
+  ASSERT_TRUE(r.model && r.jmg);
+  UfcaIKKinematicsPlugin plugin;
+  ASSERT_TRUE(initPlugin(plugin, r, nullptr));
+  const std::vector<double> q(6, 0.0);
+  const auto pose = toPose(statePose(r, q));
+  std::vector<double> sol;
+  ErrorCodes ec;
+  EXPECT_FALSE(plugin.getPositionIK(pose, q, sol, ec));
+  EXPECT_EQ(ec.val, ErrorCodes::NO_IK_SOLUTION);
+  std::vector<std::vector<double>> rows;
+  kinematics::KinematicsResult result;
+  EXPECT_FALSE(plugin.getPositionIK(std::vector<geometry_msgs::msg::Pose>{ pose }, q, rows, result,
+                                    kinematics::KinematicsQueryOptions()));
+  EXPECT_TRUE(rows.empty());
+  EXPECT_EQ(result.kinematic_error, kinematics::KinematicErrors::NO_SOLUTION);
+  int calls = 0;
+  const kinematics::KinematicsBase::IKCallbackFn callback =
+      [&](const geometry_msgs::msg::Pose&, const std::vector<double>&, ErrorCodes&) { ++calls; };
+  EXPECT_FALSE(plugin.searchPositionIK(pose, q, 0.5, sol, callback, ec));
+  EXPECT_EQ(ec.val, ErrorCodes::NO_IK_SOLUTION);
+  EXPECT_EQ(calls, 0);
+}
+
 // At a singular configuration the solutions can form a continuum (for example joint 4 and joint 6 of a spherical
 // wrist with joint 5 at zero).  The solver returns single members of it, or none.  The plugin adds the member that
 // a local refinement reaches from the seed, so a seed at or near the configuration gets the solution next to it.
@@ -1071,7 +1184,7 @@ TEST(SingularTargets, SolutionNearTheSeed)
     ASSERT_TRUE(r.model);
     ASSERT_TRUE(insideLimits(r, c.q));
     UfcaIKKinematicsPlugin plugin;
-    ASSERT_TRUE(initPlugin(plugin, r));
+    ASSERT_TRUE(initPlugin(plugin, r, c.q.size() == 6 ? allBranchesNode() : g_node));
     std::vector<unsigned int> redundant;
     plugin.getRedundantJoints(redundant);
     const Eigen::Isometry3d target = statePose(r, c.q);
@@ -1180,7 +1293,7 @@ TEST(Threads, ConcurrentQueries)
     const TestRobot r = loadRobotFile(ROBOTS_DIR + "/" + name + ".urdf");
     ASSERT_TRUE(r.model);
     UfcaIKKinematicsPlugin plugin;
-    ASSERT_TRUE(initPlugin(plugin, r));
+    ASSERT_TRUE(initPlugin(plugin, r, r.lower.size() == 6 ? allBranchesNode() : g_node));
     std::mt19937_64 rng(123);
     const int n = 200;
     std::vector<geometry_msgs::msg::Pose> poses;
@@ -1247,12 +1360,13 @@ TEST(Pluginlib, LoadByName)
     const TestRobot r = loadRobotFile(ROBOTS_DIR + "/" + robot + ".urdf");
     ASSERT_TRUE(r.model);
     std::shared_ptr<kinematics::KinematicsBase> instance = loader.createSharedInstance(name);
-    ASSERT_TRUE(instance->initialize(g_node, *r.model, "arm", r.base, { r.tip }, 0.1));
+    const auto node = r.lower.size() == 6 ? allBranchesNode() : g_node;
+    ASSERT_TRUE(instance->initialize(node, *r.model, "arm", r.base, { r.tip }, 0.1));
     std::vector<double> t_init;  // the time that the start-up of the plugin for a group takes
     for (int i = 0; i < 20; ++i)
     {
       const auto t0 = std::chrono::steady_clock::now();
-      ASSERT_TRUE(instance->initialize(g_node, *r.model, "arm", r.base, { r.tip }, 0.1));
+      ASSERT_TRUE(instance->initialize(node, *r.model, "arm", r.base, { r.tip }, 0.1));
       t_init.push_back(secondsSince(t0));
     }
     std::printf("[stats] pluginlib: %s, initialize takes %.2f ms (median of 20 calls)\n", robot.c_str(), 1e3 * median(t_init));

@@ -31,21 +31,22 @@ find_package(rclcpp REQUIRED)
 # Parameters of the plugin: the header ufca_ik_kinematics_plugin/ufca_ik_kinematics_parameters.hpp is generated.
 generate_parameter_library(ufca_ik_kinematics_parameters src/ufca_ik_kinematics_parameters.yaml)
 
-# The solver core third_party/ufca_ik/ufca_ik.cpp is an UNMODIFIED copy of ufca_ik/cpp/ufca_ik.cpp of
-# https://github.com/wanweiwei07/ufca_ik (MIT license, see third_party/ufca_ik/LICENSE).  It needs only the C++
-# standard library and is compiled into the plugin library.  Its symbols are hidden, so that the plugin does not
+# The solver core third_party/ufca_ik/ufca_ik.cpp with its headers dq_cases.h and dq_dixon_table.h is an UNMODIFIED copy
+# of the files of ufca_ik/cpp/ of https://github.com/wanweiwei07/ufca_ik (MIT license, see third_party/ufca_ik/LICENSE).
+# It needs only the C++ standard library and is compiled into the plugin library.  -ffp-contract=off: no multiplication
+# is merged with an addition, so that the results are the same on every processor.  Its symbols are hidden, so that the plugin does not
 # clash with another copy of the solver in the same process.
 # src/ufca_ik_core_unit.cpp includes the core and adds one function that needs the internal types of the core.
 add_library(ufca_ik_kinematics_plugin SHARED
   src/ufca_ik_kinematics_plugin.cpp
   src/ufca_ik_core_unit.cpp)
-set(UFCA_IK_CORE_OPTIONS -O3 -fvisibility=hidden -w)
+set(UFCA_IK_CORE_OPTIONS -O3 -ffp-contract=off -fvisibility=hidden -w)
 if(UFCA_IK_MARCH_NATIVE)
   list(APPEND UFCA_IK_CORE_OPTIONS -march=native)
 endif()
 set_source_files_properties(src/ufca_ik_core_unit.cpp PROPERTIES
   COMPILE_OPTIONS "${UFCA_IK_CORE_OPTIONS}"
-  OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufca_ik/ufca_ik.cpp")
+  OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufca_ik/ufca_ik.cpp;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufca_ik/dq_cases.h;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufca_ik/dq_dixon_table.h")
 
 target_include_directories(ufca_ik_kinematics_plugin PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

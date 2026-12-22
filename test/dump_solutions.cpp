@@ -1,4 +1,4 @@
-// Writes targets of one robot and the solutions of the solver (through the plugin, joint limits not applied) to a
+// Writes targets and all solver branches (through the plugin, including near-singular rows, without joint limits) to a
 // text file, for the comparison with the Python reference of the solver (tools/crosscheck_python.py).
 //
 //   dump_solutions <robot.urdf> <output.txt> [number of targets = 24] [seed = 1]
@@ -28,7 +28,11 @@ int main(int argc, char** argv)
     return 1;
   }
   ufca_ik_kinematics_plugin::UfcaIKKinematicsPlugin plugin;
-  if (!plugin.initialize(nullptr, *r.model, "arm", r.base, { r.tip }, 0.1))
+  rclcpp::init(argc, argv);
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({ rclcpp::Parameter("robot_description_kinematics.arm.include_near_singular", true) });
+  const auto node = std::make_shared<rclcpp::Node>("ufca_ik_dump_solutions", options);
+  if (!plugin.initialize(node, *r.model, "arm", r.base, { r.tip }, 0.1))
     return 1;
   if (plugin.getDimension() != 6)
   {
@@ -62,6 +66,7 @@ int main(int argc, char** argv)
     std::fprintf(out, "\n");
   }
   std::fclose(out);
+  rclcpp::shutdown();
   std::printf("wrote %d targets of %s to %s\n", n, argv[1], argv[2]);
   return 0;
 }

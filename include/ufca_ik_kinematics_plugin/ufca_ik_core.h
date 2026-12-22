@@ -11,12 +11,14 @@
 extern "C" {
 /// Size in bytes of the opaque robot buffer (it holds doubles: allocate it with the alignment of double).
 int ufcaik_robot_size();
-/// Prepares the robot buffer.  B: double[16], Fs: double[6 * 16].  Lengths in meters (the core converts an arm whose
-/// six link offsets add up to more than 50, which it takes to be given in millimeters, and then its targets too).
+/// Prepares the robot buffer.  B: double[16], Fs: double[6 * 16]. All lengths must be in meters.
+/// A sum of the six link offset lengths above 50 m triggers a warning and disables the model until a valid init or relink.
 /// Since version 0.2.0 of the core this takes a few microseconds, because nothing is tested here.  The core counts
 /// during the solves how often the 16 x 16 problem of each of its six sets of retained joints passed its rank test,
 /// and a solve tries the first set, in a fixed order, that seldom failed.
 void ufcaik_init(const double* B, const double* Fs, void* robot);
+/// Plugin helper. Returns 0 if the latest initialization or relink rejected the model.
+int ufcaik_is_valid(const void* robot);
 /// Makes the first counts with three random targets of the manipulator itself, so that the set tried by the first
 /// solves does not depend on the targets of the caller.  Optional.
 void ufcaik_settle(const void* robot);
@@ -28,7 +30,8 @@ void ufcaik_relink(const double* B, const double* Fs, void* robot);
 /// another angle of the held joint.  ufcaik_solve still tests the set on every target and goes on to the fallback,
 /// so the solutions are the same.
 void ufcaik_init_like(const double* B, const double* Fs, const void* like, void* robot);
-/// All solutions for the target T (double[16]).  Q: double[32 * 6], solution i is Q[i * 6 + j], angles in [-pi, pi),
+/// Solutions for the target T (double[16]), excluding near-singular configurations by default.
+/// Q: double[32 * 6], solution i is Q[i * 6 + j], angles in [-pi, pi),
 /// ordered by the first joint angle, then the second, and so on.
 /// info: int[8] or nullptr; info[0] = 1 if the target is regular, 0 if the core reports it as degenerate
 /// (the returned set may then be incomplete).  Returns the number of solutions (at most 32).
@@ -36,6 +39,13 @@ void ufcaik_init_like(const double* B, const double* Fs, const void* like, void*
 /// concurrent calls on the same buffer are allowed.  ufcaik_init, ufcaik_init_like and ufcaik_relink must not run
 /// on a buffer at the same time as another call on it.
 int ufcaik_solve(const void* robot, const double* T, double* Q, int* info);
+/// Set include_near_singular to 1 to retain all configurations. The optional mask has 32 bytes in
+/// returned solution order. The optional filtered count reports how many solutions were excluded.
+int ufcaik_solve_ex(const void* robot, const double* T, double* Q, int* info, int include_near_singular,
+                    unsigned char* mask, int* filtered);
+/// Optional spatial Jacobian check on the returned rows. Returns 1 if any has sigma_min <= 1e-3.
+/// mask is an array of n bytes in solution order, or nullptr for the aggregate result alone.
+int ufcaik_near_singular(const void* robot, const double* Q, int n, unsigned char* mask);
 }
 
 namespace ufca_ik_kinematics_plugin

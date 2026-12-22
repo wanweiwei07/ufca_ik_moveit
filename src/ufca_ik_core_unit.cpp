@@ -1,9 +1,14 @@
-// The solver core and one addition to it, compiled as one translation unit.
+// The solver core and the plugin helpers, compiled as one translation unit.
 //
 // third_party/ufca_ik/ufca_ik.cpp is included here UNMODIFIED.  The addition below writes the counts of the core,
 // which are in a type of an unnamed namespace and are therefore visible only in the same translation unit.  This is
 // why the core is included instead of being compiled on its own.
 #include "../third_party/ufca_ik/ufca_ik.cpp"
+
+// A rejected model must not enter the plugin's independent refinement for degenerate targets.
+API int ufcaik_is_valid(const void* robot) {
+    return static_cast<const Robot*>(robot)->valid;
+}
 
 // Preparation of the solver for a manipulator that is a variation of one that was prepared before.  The plugin uses
 // it for a seven-axis arm: the same arm with another angle of the held joint.

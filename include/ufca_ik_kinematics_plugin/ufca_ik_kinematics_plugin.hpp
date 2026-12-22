@@ -30,7 +30,8 @@
 namespace ufca_ik_kinematics_plugin
 {
 /**
- * @brief All inverse kinematics solutions of a chain with six revolute joints, or with seven of which one is held.
+ * @brief Inverse kinematics of a chain with six revolute joints, or with seven of which one is held.
+ * Six-axis groups exclude near-singular solutions unless include_near_singular is enabled.
  *
  * Supported groups: one chain, six or seven active joints, all of them revolute or continuous, no mimic joint.
  * Fixed joints anywhere between the base frame and the tip frame are merged.
@@ -105,13 +106,13 @@ public:
 
   // ------------------------------------------------------------------ additions to the MoveIt interface
   /**
-   * @brief All solutions as the solver returns them: angles in [-pi, pi), joint limits NOT applied.
+   * @brief Solutions with angles in [-pi, pi), without joint limits. Six-axis groups apply include_near_singular.
    * @param pose        target pose of the tip frame in the base frame
    * @param held_angle  seven-axis group: angle of the redundant joint (it is copied into the solutions); ignored
    *                    for a six-axis group
    * @param solutions   joint vectors in the order of getJointNames(); each one passed the forward kinematics check
    * @param regular     if not null: false when the solver reports the target as degenerate (a solution with a
-   *                    singular Jacobian or a continuum of solutions); the set may then be incomplete
+   *                    singular Jacobian or a continuum of solutions). This flag is evaluated before filtering.
    * @param full_preparation  seven-axis group: solve with a solver that has no counts (ufcaik_init) instead of with
    *                    the solver of the calling thread, which holds the counts of initialize() and of the earlier
    *                    queries of the thread.  The counts decide which set of retained joints is tried first.  The
@@ -163,7 +164,7 @@ private:
                  bool* regular, const std::vector<double>* seed, bool full_preparation = false) const;
   /// Seven-axis group: prepares the solver for one generic angle of the held joint and makes its first counts (see
   /// robot7_).
-  void prepareHeldTemplate(int held);
+  bool prepareHeldTemplate(int held);
   /// Local refinement of the seed towards the target (Levenberg-Marquardt on the pose error; the held joint is
   /// fixed, held = -1 moves all joints).  Used for degenerate targets, where the solutions can form a continuum of
   /// which the solver returns single members or none, and for the parameter seed_continuation.
@@ -203,6 +204,7 @@ private:
   double search_discretization_;    // step of the held joint given to initialize
   bool return_all_turns_;           // parameter return_all_turns
   bool seed_continuation_;          // parameter seed_continuation
+  bool include_near_singular_;      // parameter include_near_singular, six-axis groups only
   std::uint64_t instance_id_;       // new at every initialize(): key of the per-thread solver buffer of solveHeld
 };
 }  // namespace ufca_ik_kinematics_plugin

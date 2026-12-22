@@ -1,14 +1,20 @@
-ufca_ik.cpp in this folder is an unmodified copy of
+The files ufca_ik.cpp, dq_cases.h and dq_dixon_table.h in this folder are unmodified copies of
 
     ufca_ik/cpp/ufca_ik.cpp
+    ufca_ik/cpp/dq_cases.h
+    ufca_ik/cpp/dq_dixon_table.h
 
 of the repository https://github.com/wanweiwei07/ufca_ik (MIT license, see LICENSE in this folder), the solver of
 the paper "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators".
 
-Copied on 2026-12-17 from the release tree (package version 0.2.2).
-SHA-256 of the file: e930f7796c060ae2065b9f5665016e78a00163d596db876f44b2902cf96cd09e
+Copied on 2026-12-22 from the release tree (package version 0.6.0).
+SHA-256 of the files:
+    ufca_ik.cpp        0b463b9f49d5c1bf2733f9f994af178914ff6ce0555ef0403200ae17774952dd
+    dq_cases.h         df9fa5ef3933f51d287235ae07cdeebdf5ba2d266719fd9e1b7d7514f02960e2
+    dq_dixon_table.h   e0aabb2e2ad6382504742bfa1ebd2ca18d63ae80b7db5c9fb12c645374ff81d8
 
-To update the solver, replace the file by the new version. Do not edit it here. The plugin uses only the functions
-ufcaik_robot_size, ufcaik_init, ufcaik_settle, ufcaik_relink and ufcaik_solve, which are declared in
-include/ufca_ik_kinematics_plugin/ufca_ik_core.h. It does not give the joint limits to the solver
-(ufcaik_set_limits), because it applies them itself.
+To update the solver, replace the files by the new version. Do not edit them here. The plugin uses only the functions
+ufcaik_robot_size, ufcaik_init, ufcaik_settle, ufcaik_relink, ufcaik_counts, ufcaik_solve_ex and ufcaik_near_singular,
+which are declared in include/ufca_ik_kinematics_plugin/ufca_ik_core.h or used in src/ufca_ik_core_unit.cpp. It does
+not give the joint limits to the solver (ufcaik_set_limits), because it applies them itself. The header files of the
+curves of solutions are not copied, so the core is built without the functions of the curves.

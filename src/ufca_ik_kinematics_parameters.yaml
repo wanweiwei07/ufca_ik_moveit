@@ -1,5 +1,11 @@
 ufca_ik_kinematics:
 
+  include_near_singular: {
+    type: bool,
+    default_value: false,
+    description: "Six-axis groups only. Set to true to keep solutions whose spatial Jacobian has a smallest singular value at or below 0.001. By default these solutions are excluded, including solutions refined from the seed.",
+  }
+
   redundant_joint: {
     type: string,
     default_value: "",

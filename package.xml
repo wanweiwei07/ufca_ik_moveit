@@ -2,10 +2,10 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>ufca_ik_kinematics_plugin</name>
-  <version>0.2.2</version>
+  <version>0.6.0</version>
   <description>
-    MoveIt 2 kinematics plugin that returns all inverse kinematics solutions of any 6R manipulator, and of a
-    seven-axis arm with one joint held. It wraps the solver of the paper "Unified, fast, and complete algebraic
+    MoveIt 2 kinematics plugin for any 6R manipulator and for a seven-axis arm with one joint held.
+    Six-axis groups exclude near-singular solutions by default. It wraps the solver of the paper "Unified, fast, and complete algebraic
     inverse kinematics for 6R manipulators". The chain is read from the robot model at start-up; nothing is
     generated per robot.
   </description>

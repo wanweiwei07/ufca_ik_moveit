@@ -280,12 +280,13 @@ void runRobot(const std::string& robot, const std::vector<rclcpp::Parameter>& ex
 
 TEST(MoveItIntegration, SixAxisCrx5ia)
 {
-  runRobot("crx5ia", {}, 6);
+  // These benchmarks require every generated pose to remain reachable, even on a singular branch.
+  runRobot("crx5ia", { rclcpp::Parameter("robot_description_kinematics.arm.include_near_singular", true) }, 6);
 }
 
 TEST(MoveItIntegration, SixAxisUr3e)
 {
-  runRobot("ur3e", {}, 6);
+  runRobot("ur3e", { rclcpp::Parameter("robot_description_kinematics.arm.include_near_singular", true) }, 6);
 }
 
 TEST(MoveItIntegration, SevenAxisFr3DefaultRedundantJoint)

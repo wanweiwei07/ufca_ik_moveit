@@ -13,6 +13,8 @@ arm:
   kinematics_solver_timeout: 0.05
 
   # Parameters of this plugin. All are optional; the values below are the defaults.
+  # Six-axis groups only. Set to true to keep near-singular solutions as well.
+  include_near_singular: false
   # Seven-axis groups: name of the joint that is held while the other six are solved.
   # Empty: the third joint of the chain, counted from the base.
   redundant_joint: ""
